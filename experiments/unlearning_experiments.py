@@ -483,8 +483,8 @@ if __name__ == "__main__":
     seeds = list(range(ns))
     want = lambda n: (not a.only) or n in a.only.split(",")
     t0 = time.time()
-    for name, fn, ss in [("e1", e1, seeds), ("e2", e2, seeds[:5]), ("e3", e3, seeds[:5]),
-                         ("e4", e4, seeds), ("e5", e5, seeds[:5]), ("e6", e6, seeds),
+    for name, fn, ss in [("e1", e1, seeds), ("e2", e2, seeds), ("e3", e3, seeds),
+                         ("e4", e4, seeds), ("e5", e5, seeds), ("e6", e6, seeds),
                          ("e7", e7, list(range(40)))]:
         if want(name):
             fn(ss, a.out, a.quick)
