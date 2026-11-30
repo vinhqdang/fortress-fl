@@ -60,9 +60,17 @@ Adaptations and approximations (read before interpreting results):
     twin. The other is withheld from training and used as the ghost. The real
     twin audit is a fixed post-hoc audit at level alpha for every model. Only
     the canary audit drives the ICR stopping rule.
-  * ICR. Audit k is at level alpha/(k(k+1)) when folds=1. With folds>1 it uses
-    fold k-1 at level alpha/folds and stops when folds run out, so the released
-    model is always the one that was audited.
+  * ICR. Audit k is at level alpha/(k(k+1)) when folds=1, so the levels sum to
+    at most alpha. With folds>1 it uses fold k-1 at level alpha/folds. A block is
+    released only if its canary audit is ISSUED and its validation accuracy is at
+    least the original model's validation accuracy minus --max-drop (default
+    0.03). Otherwise recovery continues, up to --r-max rounds or the folds. If no
+    block passes, ICR falls back to the exact retrained model (the same model as
+    the retrain row for this seed). Its client rounds are charged to icr, its
+    status is RETRAINED, and fallback=1. Validation data is used for the guard,
+    never the test split.
+  * Gate. gated = 1 iff status_canary == ISSUED and utility_ok, applied the same
+    way to every method. utility_ok = val_acc >= original val_acc - max_drop.
   * Determinism. CPU runs are bit-reproducible with the settings below. On GPU,
     cuDNN and atomic-add kernels can still differ slightly between runs. The
     deterministic flags use warn_only, so ops without a deterministic variant
@@ -119,6 +127,7 @@ CSV_COLUMNS = [
     "status_real", "delta_upper_real", "ulira_mean_lr", "ulira_frac_pos",
     "ulira_leaky", "acc", "client_rounds", "bytes", "n_params", "n_clients",
     "wave_size", "m", "folds", "reveal_mode",
+    "val_acc", "utility_ok", "gated", "fallback",
 ]
 BYTES_OVERHEAD = 33  # commitment bytes per participation
 
@@ -770,7 +779,12 @@ def federaser(H: Harness, seed: int, rec, W):
     return theta, {"client_rounds": cr, "rounds": visited}
 
 
-def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict]):
+def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict],
+        ref_val: float, fallback: Dict):
+    """Release the first block whose canary audit is ISSUED and whose validation
+    accuracy is >= ref_val - max_drop. If none passes within r_max rounds or the
+    folds, release the exact retrained model in ``fallback`` ({theta, cr}) and
+    charge its client rounds to ICR."""
     a = H.args
     theta = subtract(H, theta_T, rec, W)
     active = [c for c in range(len(H.clients)) if c not in W]
@@ -784,10 +798,14 @@ def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict]):
             lvl = a.alpha / (k * (k + 1))
             mask = None
         last = audit_pairs(H, theta, PS_c, lvl, seed, f"icr|canary|{k}", mask)
+        val = H.val_acc(theta)
+        ok = val >= ref_val - a.max_drop
         attempts.append({"k": k, "rounds": done, "status": last["status"],
-                         "delta_upper": last["delta_upper"], "level": lvl})
-        if last["status"] == "ISSUED":
-            break
+                         "delta_upper": last["delta_upper"], "level": lvl,
+                         "val_acc": val, "utility_ok": ok})
+        if last["status"] == "ISSUED" and ok:
+            return theta, last, {"client_rounds": cr, "rounds": done, "attempts": attempts,
+                                 "fallback": 0}
         if done >= a.r_max:
             break
         if a.folds > 1 and k >= a.folds:
@@ -797,7 +815,10 @@ def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict]):
             cr += len(parts)
         done += a.block
         k += 1
-    return theta, last, {"client_rounds": cr, "rounds": done, "attempts": attempts}
+    # No block passed: release the exact retrained model instead.
+    fb = {"status": "RETRAINED", "delta_upper": float("nan"), "level": last["level"]}
+    return fallback["theta"], fb, {"client_rounds": cr + fallback["cr"], "rounds": done,
+                                   "attempts": attempts, "fallback": 1}
 
 
 # ----------------------------------------------------------------------------
@@ -901,6 +922,8 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
         e["real"] = (audit_pairs(H, e["theta"], PS_r, a.alpha, seed, f"{e['method']}|real|0")
                      if PS_r is not None else None)
         acc = H.test_acc(e["theta"])
+        val = H.val_acc(e["theta"])
+        utility_ok = val >= val_T - a.max_drop
         cr = e["cr"]
         row = {
             "dataset": a.dataset, "seed": seed, "method": e["method"],
@@ -914,19 +937,24 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
             "bytes": int(cr * (2 * H.P * 4 + BYTES_OVERHEAD)), "n_params": H.P,
             "n_clients": N, "wave_size": len(wave), "m": a.m, "folds": a.folds,
             "reveal_mode": a.reveal,
+            "val_acc": round(val, 6), "utility_ok": int(utility_ok),
+            "gated": int(e["canary"]["status"] == "ISSUED" and utility_ok),
+            "fallback": int(e.get("fallback", 0)),
         }
         e["row"] = row
         models.append(e)
         rows.append(row)
         print(f"[seed {seed}] {e['method']:<14} canary={row['status_canary']:<12} "
               f"dU={row['delta_upper_canary']!s:<8.8} alpha={row['alpha_level']:.4g} "
-              f"real={row['status_real']:<12} acc={acc:.4f} client_rounds={cr} "
+              f"real={row['status_real']:<12} acc={acc:.4f} val={val:.4f} "
+              f"gated={row['gated']} client_rounds={cr} "
               f"bytes={row['bytes']}", flush=True)
         write_csv(a.out, rows)
 
     emit({"method": "none", "theta": theta_T, "cr": 0, "canary": None})
 
     th, c = H.train(seed, W, T)
+    retrain_out = {"theta": th, "cr": c["client_rounds"]}
     emit({"method": "retrain", "theta": th, "cr": c["client_rounds"], "canary": None})
     print(f"[seed {seed}] retrain done ({time.time() - t0:.1f}s)", flush=True)
 
@@ -937,10 +965,14 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
     th_s = subtract(H, theta_T, rec, W)
     emit({"method": "subtract", "theta": th_s, "cr": 0, "canary": None})
 
-    th, last, info = icr(H, theta_T, rec, W, seed, T, PS_c)
-    emit({"method": "icr", "theta": th, "cr": info["client_rounds"], "canary": last})
+    th, last, info = icr(H, theta_T, rec, W, seed, T, PS_c, val_T, retrain_out)
+    emit({"method": "icr", "theta": th, "cr": info["client_rounds"], "canary": last,
+          "fallback": info["fallback"]})
+    last_att = info["attempts"][-1]
     print(f"[seed {seed}] icr: {info['rounds']} recovery rounds, {len(info['attempts'])} audits, "
-          f"final {last['status']} at level {last['level']:.4g}", flush=True)
+          f"final {last['status']} at level {last['level']:.4g}, fallback={info['fallback']}, "
+          f"last val_acc {last_att['val_acc']:.4f} utility_ok={last_att['utility_ok']}",
+          flush=True)
 
     th, c = federaser(H, seed, rec, W)
     emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None})
@@ -1037,6 +1069,8 @@ def parse_args(argv=None):
     p.add_argument("--early-tol", type=float, default=0.01)
     p.add_argument("--block", type=int, default=5)
     p.add_argument("--r-max", type=int, default=60)
+    p.add_argument("--max-drop", type=float, default=0.03,
+                   help="ICR and gate: allowed validation-accuracy drop vs the original model")
     p.add_argument("--fr-sigma", type=float, default=0.05)
     p.add_argument("--calib-interval", type=int, default=2, help="federaser: visit every k-th round")
     p.add_argument("--reveal", choices=["salted", "local"], default="salted",
