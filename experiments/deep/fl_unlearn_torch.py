@@ -79,6 +79,16 @@ Adaptations and approximations (read before interpreting results):
     run with a warning.
   * The output CSV is rewritten after each seed with all rows so far, not
     appended to a file from an earlier run.
+  * Stages. --stage targets trains the original and the operators and saves their
+    phi on the wave's real records to <out>_s<seed>_targets_phi.npz. --stage shadows
+    --shadow-ids i j trains only those shadow pairs and saves <out>_s<seed>_shadows_
+    <ids>.npz. Both record a hash of the record set and of the configuration.
+    combine_ulira.py fills the U-LiRA columns from these files and must give the same
+    numbers as --stage all. Shadows do not retrain the original: its validation
+    accuracy comes from the targets file, so utility_ok and gated of shadow rows are
+    filled by combine_ulira.py.
+  * --amp runs local training and evaluation under fp16 autocast with a GradScaler on
+    CUDA. It changes numerics and is off by default. On CPU it has no effect.
 """
 
 from __future__ import annotations
@@ -88,6 +98,7 @@ import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # needed for deterministic CUDA
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -96,6 +107,7 @@ import sys
 import tarfile
 import time
 import urllib.request
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
@@ -110,12 +122,19 @@ torch.use_deterministic_algorithms(True, warn_only=True)
 
 try:
     from vouch.verify import VouchConfig, VouchVerifier
-except ImportError as exc:  # pragma: no cover
-    raise SystemExit(
-        "The 'vouch' package is required. Install it with:\n"
-        "  pip install git+https://github.com/vinhqdang/VOUCH-Verifiable-Online-"
-        "Unlearning-Certification-via-Hypothesis-betting.git"
-    ) from exc
+    _VOUCH_ERROR: Optional[ImportError] = None
+except ImportError as exc:  # the stats helpers (combine_ulira.py) do not need VOUCH
+    VouchConfig = VouchVerifier = None
+    _VOUCH_ERROR = exc
+
+
+def _require_vouch() -> None:
+    if VouchVerifier is None:
+        raise SystemExit(
+            "The 'vouch' package is required. Install it with:\n"
+            "  pip install git+https://github.com/vinhqdang/VOUCH-Verifiable-Online-"
+            "Unlearning-Certification-via-Hypothesis-betting.git"
+        ) from _VOUCH_ERROR
 
 FEMNIST_URL = "https://storage.googleapis.com/tff-datasets-public/fed_emnist.tar.bz2"
 CIFAR_MEAN = np.array([0.4914, 0.4822, 0.4465], np.float32)
@@ -550,6 +569,8 @@ class Harness:
         self.device = device
         self.model: Optional[nn.Module] = None
         self.clients: List[Dict] = []
+        # --amp applies to CUDA only; on CPU the flag is a no-op.
+        self.use_amp = bool(args.amp) and device.type == "cuda"
         self.reveal_salt = os.urandom(32)  # secret; committed by SHA-256 at start
         self.P = sum(p.numel() for p in make_model(args.dataset, args.cnn).parameters())
 
@@ -569,13 +590,20 @@ class Harness:
         # clone: vector_to_parameters aliases the vector, and SGD writes in place
         vector_to_parameters(theta.clone(), self.model.parameters())
 
+    def _autocast(self):
+        if self.use_amp:
+            return torch.autocast(device_type="cuda", dtype=torch.float16)
+        return contextlib.nullcontext()
+
     @torch.no_grad()
     def logits(self, theta: torch.Tensor, X: torch.Tensor, bs: int = 2048) -> torch.Tensor:
         self.load(theta)
         self.model.eval()
         if len(X) == 0:
             return torch.zeros(0, self.raw["n_classes"], device=self.device)
-        return torch.cat([self.model(X[i:i + bs]) for i in range(0, len(X), bs)])
+        with self._autocast():
+            out = torch.cat([self.model(X[i:i + bs]) for i in range(0, len(X), bs)])
+        return out.float() if self.use_amp else out
 
     def accuracy(self, theta, X, y) -> float:
         return float((self.logits(theta, X).argmax(1) == y).float().mean().item())
@@ -597,15 +625,19 @@ class Harness:
         self.load(theta)
         self.model.train()
         opt = torch.optim.SGD(self.model.parameters(), lr=a.lr)
+        # A disabled GradScaler is a pass-through, so the fp32 path is unchanged.
+        scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
         g = np.random.default_rng(shuffle_seed(seed, t, c))
         for _ in range(epochs):
             perm = torch.as_tensor(g.permutation(n), device=self.device)
             for i in range(0, n, a.batch):
                 idx = perm[i:i + a.batch]
-                loss = F.cross_entropy(self.model(X[idx]), y[idx])
+                with self._autocast():
+                    loss = F.cross_entropy(self.model(X[idx]), y[idx])
                 opt.zero_grad(set_to_none=True)
-                loss.backward()
-                opt.step()
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
         delta = parameters_to_vector(self.model.parameters()).detach() - theta
         nrm = float(delta.norm())
         if nrm > a.clip:
@@ -886,18 +918,80 @@ def _fmt(x):
     return x
 
 
-def _set_ulira(e: Dict, lr: np.ndarray, thr: float) -> None:
+def _lr_stats(lr: np.ndarray, thr: float) -> Dict:
     mean = float(lr.mean())
-    e["row"]["ulira_mean_lr"] = _fmt(mean)
-    e["row"]["ulira_frac_pos"] = _fmt(float((lr > 0).mean()))
-    e["row"]["ulira_leaky"] = int(mean > thr)
+    return {"mean_lr": _fmt(mean), "frac_pos": _fmt(float((lr > 0).mean())),
+            "leaky": int(mean > thr)}
 
 
-def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
+def ulira_table(phi_in: np.ndarray, phi_out: np.ndarray, target_phi: Dict[str, np.ndarray]):
+    """U-LiRA quantities, shared by the in-process path and combine_ulira.py.
+
+    phi_in and phi_out have shape (S, n): row j is shadow j's phi on the wave's real
+    records. Targets and in-shadows use the Gaussian fit on all shadows. Out-shadow j
+    uses the fit that leaves j out. The threshold is the 95th percentile of the
+    leave-one-out out-shadow mean LRs. Returns (thr, stats): stats maps every key of
+    target_phi and every out_shadow_<j> to its mean LR, fraction positive and leaky flag.
+    """
+    S = len(phi_out)
+    full_fit = fit_ulira(phi_in, phi_out)
+    loo_fits = [fit_ulira(phi_in, np.delete(phi_out, j, 0)) for j in range(S)]
+    loo_scores = [float(lr_vector(phi_out[j], loo_fits[j]).mean()) for j in range(S)]
+    thr = float(np.percentile(loo_scores, 95))
+    stats = {name: _lr_stats(lr_vector(phi, full_fit), thr) for name, phi in target_phi.items()}
+    for j in range(S):
+        stats[f"out_shadow_{j}"] = _lr_stats(lr_vector(phi_out[j], loo_fits[j]), thr)
+    return thr, stats
+
+
+def gate_row(row: Dict, val: float, val_T: float, max_drop: float) -> None:
+    """Utility and gate columns, the same rule for every model (see the module docstring)."""
+    ok = val >= val_T - max_drop
+    row["utility_ok"] = int(ok)
+    row["gated"] = int(row["status_canary"] == "ISSUED" and ok)
+
+
+def apply_ulira(seed: int, rows_by_method: Dict[str, Dict], phi_in: np.ndarray,
+                phi_out: np.ndarray, target_phi: Dict[str, np.ndarray]) -> Optional[float]:
+    """Fill the three U-LiRA columns of each row in place. Needs at least two shadows
+    and at least one wave record; otherwise nothing is filled and None is returned."""
+    if len(phi_out) < 2 or phi_out.shape[-1] == 0:
+        return None
+    thr, stats = ulira_table(phi_in, phi_out, target_phi)
+    for name, row in rows_by_method.items():
+        st = stats[name]
+        row["ulira_mean_lr"] = st["mean_lr"]
+        row["ulira_frac_pos"] = st["frac_pos"]
+        row["ulira_leaky"] = st["leaky"]
+        print(f"[seed {seed}] ulira {name:<14} mean_lr={row['ulira_mean_lr']!s:<10.10} "
+              f"frac_pos={row['ulira_frac_pos']!s:<6.6} leaky={row['ulira_leaky']}", flush=True)
+    return thr
+
+
+def record_hash(wave: Sequence[int], XR: torch.Tensor, yR: torch.Tensor) -> str:
+    """Identity of the U-LiRA record set: the wave ids and the exact bytes of the real
+    records every phi is computed on. Stages compare this hash and refuse to mix."""
+    h = hashlib.sha256()
+    h.update(json.dumps([int(c) for c in wave]).encode())
+    h.update(np.ascontiguousarray(yR.cpu().numpy()).tobytes())
+    h.update(np.ascontiguousarray(XR.cpu().numpy()).tobytes())
+    return h.hexdigest()
+
+
+_CONFIG_EXCLUDE = {"out", "device", "seeds", "stage", "shadow_ids", "data_dir", "reveal"}
+
+
+def config_hash(args) -> str:
+    """Fingerprint of every argument that changes training or the audits' inputs.
+    Stages must share it, so that targets and shadows come from the same setup."""
+    cfg = {k: v for k, v in vars(args).items() if k not in _CONFIG_EXCLUDE}
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def seed_setup(H: Harness, seed: int, t0: float) -> SimpleNamespace:
+    """Everything the stages of one seed share. It depends only on the seed and the
+    arguments: data split, canaries, wave and real records. Training does not run here."""
     a = H.args
-    t0 = time.time()
-    torch.manual_seed(seed)
-    np.random.seed(seed)
     H.clients = build_clients(H, seed)
     N = len(H.clients)
     T = a.rounds
@@ -914,6 +1008,71 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
     print(f"[seed {seed}] wave ids {wave} (sampled from {len(ever)} clients that took part)",
           flush=True)
 
+    PS_c = stack_pairs(H, wave, "cn")
+    PS_r = stack_pairs(H, wave, "rt") if a.real_twins else None
+    XR, yR = real_records(H, wave)
+    return SimpleNamespace(seed=seed, N=N, T=T, wave=wave, W=W, PS_c=PS_c, PS_r=PS_r,
+                           XR=XR, yR=yR, record_hash=record_hash(wave, XR, yR))
+
+
+def emit_row(H: Harness, st: SimpleNamespace, e: Dict, val_T: Optional[float]):
+    """Audit one model (canary, and real twins when present) and build its CSV row.
+    val_T is None in the shadows stage: utility_ok and gated stay empty there and are
+    filled by combine_ulira.py from the original model's validation accuracy."""
+    a = H.args
+    if e["canary"] is None:
+        e["canary"] = audit_pairs(H, e["theta"], st.PS_c, a.alpha, st.seed, f"{e['method']}|canary|0")
+    e["real"] = (audit_pairs(H, e["theta"], st.PS_r, a.alpha, st.seed, f"{e['method']}|real|0")
+                 if st.PS_r is not None else None)
+    acc = H.test_acc(e["theta"])
+    val = H.val_acc(e["theta"])
+    cr = e["cr"]
+    row = {
+        "dataset": a.dataset, "seed": st.seed, "method": e["method"],
+        "status_canary": e["canary"]["status"],
+        "delta_upper_canary": _fmt(e["canary"]["delta_upper"]),
+        "alpha_level": e["canary"]["level"],
+        "status_real": e["real"]["status"] if e["real"] is not None else "NA",
+        "delta_upper_real": _fmt(e["real"]["delta_upper"]) if e["real"] is not None else "",
+        "ulira_mean_lr": "", "ulira_frac_pos": "", "ulira_leaky": "",
+        "acc": round(acc, 6), "client_rounds": cr,
+        "bytes": int(cr * (2 * H.P * 4 + BYTES_OVERHEAD)), "n_params": H.P,
+        "n_clients": st.N, "wave_size": len(st.wave), "m": a.m, "folds": a.folds,
+        "reveal_mode": a.reveal,
+        "val_acc": round(val, 6), "utility_ok": "", "gated": "",
+        "fallback": int(e.get("fallback", 0)),
+    }
+    if val_T is not None:
+        utility_ok = val >= val_T - a.max_drop
+        row["utility_ok"] = int(utility_ok)
+        row["gated"] = int(e["canary"]["status"] == "ISSUED" and utility_ok)
+    e["row"] = row
+    return row, acc, val
+
+
+def _print_row(seed: int, row: Dict, acc: float, val: float) -> None:
+    print(f"[seed {seed}] {row['method']:<14} canary={row['status_canary']:<12} "
+          f"dU={row['delta_upper_canary']!s:<8.8} alpha={row['alpha_level']:.4g} "
+          f"real={row['status_real']:<12} acc={acc:.4f} val={val:.4f} "
+          f"gated={row['gated']} client_rounds={row['client_rounds']} "
+          f"bytes={row['bytes']}", flush=True)
+
+
+def run_targets(H: Harness, st: SimpleNamespace, rows: List[Dict], csv_path: str, t0: float) -> Dict:
+    """Original model and the unlearning operators, each audited and checkpointed to
+    csv_path after it is trained. Returns the phi on the wave's real records per model
+    (keyed by method) and the original model's validation accuracy."""
+    a = H.args
+    seed, T, W = st.seed, st.T, st.W
+    phi: Dict[str, np.ndarray] = {}
+
+    def emit(e: Dict, val_T: Optional[float]) -> None:
+        row, acc, val = emit_row(H, st, e, val_T)
+        rows.append(row)
+        phi[e["method"]] = phi_of(H, e["theta"], st.XR, st.yR)
+        _print_row(seed, row, acc, val)
+        write_csv(csv_path, rows)
+
     rec = {"wave": W, "hist": []}
     theta_T, _ = H.train(seed, set(), T, rec)
     acc_T = H.test_acc(theta_T)
@@ -921,67 +1080,23 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
     print(f"[seed {seed}] original trained ({time.time() - t0:.1f}s): test acc {acc_T:.4f}, "
           f"val acc {val_T:.4f}", flush=True)
 
-    PS_c = stack_pairs(H, wave, "cn")
-    PS_r = stack_pairs(H, wave, "rt") if a.real_twins else None
-    XR, yR = real_records(H, wave)
-
-    models: List[Dict] = []
-
-    def emit(e: Dict) -> None:
-        """Audit one model as soon as it is trained and checkpoint the CSV, so a killed
-        session loses at most the model being trained. ULiRA fields are filled once
-        all shadows exist."""
-        if e["canary"] is None:
-            e["canary"] = audit_pairs(H, e["theta"], PS_c, a.alpha, seed, f"{e['method']}|canary|0")
-        e["real"] = (audit_pairs(H, e["theta"], PS_r, a.alpha, seed, f"{e['method']}|real|0")
-                     if PS_r is not None else None)
-        acc = H.test_acc(e["theta"])
-        val = H.val_acc(e["theta"])
-        utility_ok = val >= val_T - a.max_drop
-        cr = e["cr"]
-        row = {
-            "dataset": a.dataset, "seed": seed, "method": e["method"],
-            "status_canary": e["canary"]["status"],
-            "delta_upper_canary": _fmt(e["canary"]["delta_upper"]),
-            "alpha_level": e["canary"]["level"],
-            "status_real": e["real"]["status"] if e["real"] is not None else "NA",
-            "delta_upper_real": _fmt(e["real"]["delta_upper"]) if e["real"] is not None else "",
-            "ulira_mean_lr": "", "ulira_frac_pos": "", "ulira_leaky": "",
-            "acc": round(acc, 6), "client_rounds": cr,
-            "bytes": int(cr * (2 * H.P * 4 + BYTES_OVERHEAD)), "n_params": H.P,
-            "n_clients": N, "wave_size": len(wave), "m": a.m, "folds": a.folds,
-            "reveal_mode": a.reveal,
-            "val_acc": round(val, 6), "utility_ok": int(utility_ok),
-            "gated": int(e["canary"]["status"] == "ISSUED" and utility_ok),
-            "fallback": int(e.get("fallback", 0)),
-        }
-        e["row"] = row
-        models.append(e)
-        rows.append(row)
-        print(f"[seed {seed}] {e['method']:<14} canary={row['status_canary']:<12} "
-              f"dU={row['delta_upper_canary']!s:<8.8} alpha={row['alpha_level']:.4g} "
-              f"real={row['status_real']:<12} acc={acc:.4f} val={val:.4f} "
-              f"gated={row['gated']} client_rounds={cr} "
-              f"bytes={row['bytes']}", flush=True)
-        write_csv(a.out, rows)
-
-    emit({"method": "none", "theta": theta_T, "cr": 0, "canary": None})
+    emit({"method": "none", "theta": theta_T, "cr": 0, "canary": None}, val_T)
 
     th, c = H.train(seed, W, T)
     retrain_out = {"theta": th, "cr": c["client_rounds"]}
-    emit({"method": "retrain", "theta": th, "cr": c["client_rounds"], "canary": None})
+    emit({"method": "retrain", "theta": th, "cr": c["client_rounds"], "canary": None}, val_T)
     print(f"[seed {seed}] retrain done ({time.time() - t0:.1f}s)", flush=True)
 
     th, c = H.train_early(seed, W, T, val_T, a.early_tol)
-    emit({"method": "retrain_early", "theta": th, "cr": c["client_rounds"], "canary": None})
+    emit({"method": "retrain_early", "theta": th, "cr": c["client_rounds"], "canary": None}, val_T)
     print(f"[seed {seed}] retrain_early done after {c['rounds']} rounds", flush=True)
 
     th_s = subtract(H, theta_T, rec, W)
-    emit({"method": "subtract", "theta": th_s, "cr": 0, "canary": None})
+    emit({"method": "subtract", "theta": th_s, "cr": 0, "canary": None}, val_T)
 
-    th, last, info = icr(H, theta_T, rec, W, seed, T, PS_c, val_T, retrain_out)
+    th, last, info = icr(H, theta_T, rec, W, seed, T, st.PS_c, val_T, retrain_out)
     emit({"method": "icr", "theta": th, "cr": info["client_rounds"], "canary": last,
-          "fallback": info["fallback"]})
+          "fallback": info["fallback"]}, val_T)
     last_att = info["attempts"][-1]
     print(f"[seed {seed}] icr: {info['rounds']} recovery rounds, {len(info['attempts'])} audits, "
           f"final {last['status']} at level {last['level']:.4g}, fallback={info['fallback']}, "
@@ -989,50 +1104,126 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
           flush=True)
 
     th, c = federaser(H, seed, rec, W)
-    emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None})
+    emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None}, val_T)
 
     th = fedrecovery(H, theta_T, th_s, seed)
-    emit({"method": "fedrecovery", "theta": th, "cr": 0, "canary": None})
+    emit({"method": "fedrecovery", "theta": th, "cr": 0, "canary": None}, val_T)
     print(f"[seed {seed}] operators done ({time.time() - t0:.1f}s)", flush=True)
+    return {"phi": phi, "val_T": val_T}
 
-    # Shadows: S federations with W ("in") and S retrained without W ("out").
+
+def run_shadows(H: Harness, st: SimpleNamespace, ids: Sequence[int], rows: List[Dict],
+                csv_path: str, t0: float):
+    """For each shadow id j: the 'in' federation (all clients) and the 'out' federation
+    (wave removed), both with the seed 100000 * seed + 1000 + j, as before. Returns the
+    phi of the in and out models on the wave's real records, and the out models'
+    validation accuracy, keyed by j."""
+    a = H.args
+    seed, T, W = st.seed, st.T, st.W
     S = a.shadows
-    sh_in: List[torch.Tensor] = []
-    sh_out: List[Dict] = []
-    for j in range(S):
+    phi_in: Dict[int, np.ndarray] = {}
+    phi_out: Dict[int, np.ndarray] = {}
+    val_out: Dict[int, float] = {}
+    for j in ids:
         sj = 100000 * seed + 1000 + j
         th_in, _ = H.train(sj, set(), T)
-        sh_in.append(th_in)
+        phi_in[j] = phi_of(H, th_in, st.XR, st.yR)
         print(f"[seed {seed}] shadow {j + 1}/{S} in done ({time.time() - t0:.1f}s)", flush=True)
         th_out, c_out = H.train(sj, W, T)
         e = {"method": f"out_shadow_{j}", "theta": th_out, "cr": c_out["client_rounds"],
              "canary": None, "out_j": j}
-        emit(e)
-        sh_out.append(e)
+        row, acc, val = emit_row(H, st, e, None)
+        rows.append(row)
+        _print_row(seed, row, acc, val)
+        write_csv(csv_path, rows)
+        phi_out[j] = phi_of(H, th_out, st.XR, st.yR)
+        val_out[j] = val
         print(f"[seed {seed}] shadow {j + 1}/{S} out done ({time.time() - t0:.1f}s)", flush=True)
-    print(f"[seed {seed}] shadows trained ({time.time() - t0:.1f}s)", flush=True)
+    return phi_in, phi_out, val_out
 
-    thr = float("nan")
-    if len(yR) > 0 and S >= 2:
-        phi_in = np.stack([phi_of(H, th, XR, yR) for th in sh_in])
-        phi_out_list = [phi_of(H, e["theta"], XR, yR) for e in sh_out]
-        phi_out = np.stack(phi_out_list)
-        full_fit = fit_ulira(phi_in, phi_out)
-        loo_fits = [fit_ulira(phi_in, np.delete(phi_out, j, 0)) for j in range(S)]
-        loo_scores = [float(lr_vector(phi_out[j], loo_fits[j]).mean()) for j in range(S)]
-        thr = float(np.percentile(loo_scores, 95))
-        for e in models:
-            if "out_j" in e:  # leave-one-out fit excluding this out-shadow
-                lr = lr_vector(phi_out_list[e["out_j"]], loo_fits[e["out_j"]])
-            else:
-                lr = lr_vector(phi_of(H, e["theta"], XR, yR), full_fit)
-            _set_ulira(e, lr, thr)
-            print(f"[seed {seed}] ulira {e['method']:<14} mean_lr={e['row']['ulira_mean_lr']!s:<10.10} "
-                  f"frac_pos={e['row']['ulira_frac_pos']!s:<6.6} leaky={e['row']['ulira_leaky']}",
-                  flush=True)
-    write_csv(a.out, rows)
+
+def stage_paths(args, seed: int, stage: str, ids: Optional[Sequence[int]] = None):
+    """Output files of one stage session: (csv, npz, reveal, tag). The prefix is --out
+    without its extension."""
+    prefix = os.path.splitext(args.out)[0]
+    if stage == "targets":
+        tag = "targets"
+        csv_p = f"{prefix}_s{seed}_targets.csv"
+        npz_p = f"{prefix}_s{seed}_targets_phi.npz"
+    else:
+        tag = "shadows_" + "_".join(str(int(i)) for i in ids)
+        csv_p = f"{prefix}_s{seed}_{tag}.csv"
+        npz_p = f"{prefix}_s{seed}_{tag}.npz"
+    return csv_p, npz_p, f"{prefix}_s{seed}_{tag}_reveal.json", tag
+
+
+def save_stage(npz_path: str, args, device, st: SimpleNamespace, res: Dict, stage: str) -> None:
+    """Phi arrays (float64, exact) and the identity fields that combine_ulira.py checks."""
+    common = dict(seed=np.int64(st.seed), S=np.int64(args.shadows),
+                  n_records=np.int64(len(st.yR)), record_hash=np.array(st.record_hash),
+                  config_hash=np.array(config_hash(args)), device=np.array(str(device)))
+    if stage == "targets":
+        names = list(res["phi"])
+        arrays = dict(methods=np.array(names), phi=np.stack([res["phi"][m] for m in names]),
+                      val_T=np.float64(res["val_T"]), max_drop=np.float64(args.max_drop), **common)
+    else:
+        ids = sorted(res["phi_in"])
+        arrays = dict(ids=np.array(ids, np.int64),
+                      phi_in=np.stack([res["phi_in"][j] for j in ids]),
+                      phi_out=np.stack([res["phi_out"][j] for j in ids]),
+                      val_out=np.array([res["val_out"][j] for j in ids], np.float64), **common)
+    np.savez(npz_path, **arrays)
+    print(f"[seed {st.seed}] wrote {os.path.abspath(npz_path)}", flush=True)
+
+
+def run_seed(H: Harness, seed: int, rows: List[Dict], csv_path: str, stage: str = "all",
+             shadow_ids: Optional[Sequence[int]] = None) -> Dict:
+    """Run one seed. stage all: targets, all shadows, and U-LiRA in process (rows get
+    the U-LiRA columns). stage targets: targets only. stage shadows: the given ids only.
+    Returns the seed setup and the stage outputs for save_stage."""
+    a = H.args
+    t0 = time.time()
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    st = seed_setup(H, seed, t0)
+    S = a.shadows
+    start = len(rows)
+
+    tg = run_targets(H, st, rows, csv_path, t0) if stage in ("all", "targets") else None
+    if stage == "targets":
+        return {"st": st, "tg": tg}
+    ids = list(shadow_ids) if stage == "shadows" else list(range(S))
+    phi_in, phi_out, val_out = run_shadows(H, st, ids, rows, csv_path, t0)
+    print(f"[seed {seed}] shadows trained ({time.time() - t0:.1f}s)", flush=True)
+    if stage == "shadows":
+        return {"st": st, "sh": {"phi_in": phi_in, "phi_out": phi_out, "val_out": val_out}}
+
+    n = len(st.yR)
+    PI = np.stack([phi_in[j] for j in range(S)]) if S else np.zeros((0, n))
+    PO = np.stack([phi_out[j] for j in range(S)]) if S else np.zeros((0, n))
+    by_method = {r["method"]: r for r in rows[start:]}
+    for j in range(S):
+        gate_row(by_method[f"out_shadow_{j}"], val_out[j], tg["val_T"], a.max_drop)
+    thr = apply_ulira(seed, by_method, PI, PO, tg["phi"])
+    write_csv(csv_path, rows)
+    thr = float("nan") if thr is None else thr
     print(f"[seed {seed}] ULiRA LOO threshold {thr:.4f} over {S} out-shadows; "
           f"seed time {time.time() - t0:.1f}s", flush=True)
+    return {"st": st}
+
+
+def write_reveal(path: str, args, H: Harness, commit: str) -> None:
+    payload = {"mode": args.reveal}
+    if args.reveal == "salted":
+        assert hashlib.sha256(H.reveal_salt).hexdigest() == commit
+        payload.update({"commitment_sha256": commit, "salt_hex": H.reveal_salt.hex()})
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(payload, f, indent=2)
+    print(f"reveal record written to {os.path.abspath(path)}", flush=True)
+
 
 
 def resolve_args(args):
@@ -1052,6 +1243,15 @@ def resolve_args(args):
         raise SystemExit("--shadows must be 0 or >= 2 (leave-one-out threshold needs two)")
     if args.canary_repeat < 1:
         raise SystemExit("--canary-repeat must be >= 1")
+    if args.stage == "shadows":
+        if not args.shadow_ids:
+            raise SystemExit("--stage shadows needs --shadow-ids")
+        ids = list(args.shadow_ids)
+        if len(set(ids)) != len(ids) or any(not 0 <= i < args.shadows for i in ids):
+            raise SystemExit(f"--shadow-ids must be distinct integers in 0..{args.shadows - 1}")
+        args.shadow_ids = sorted(ids)
+    elif args.shadow_ids:
+        raise SystemExit("--shadow-ids is only used with --stage shadows")
     return args
 
 
@@ -1103,12 +1303,24 @@ def parse_args(argv=None):
                    help="salted: keyed-hash reveal order under a committed secret salt; "
                         "local: VOUCH draws it from OS entropy")
     p.add_argument("--device", default="auto", help="auto | cpu | cuda")
+    p.add_argument("--amp", action="store_true",
+                   help="fp16 autocast with a GradScaler for local training and evaluation on "
+                        "CUDA. No-op on CPU. Off by default.")
+    p.add_argument("--stage", choices=["all", "targets", "shadows"], default="all",
+                   help="all: original, operators, shadows and U-LiRA in one run (default). "
+                        "targets: original and operators, saving their U-LiRA phi to "
+                        "<out>_s<seed>_targets_phi.npz. shadows: only --shadow-ids, saving "
+                        "<out>_s<seed>_shadows_<ids>.npz and .csv. Use combine_ulira.py "
+                        "afterwards. --out gives the prefix (its extension is dropped).")
+    p.add_argument("--shadow-ids", type=int, nargs="+", default=None,
+                   help="with --stage shadows: the shadow indices to train, e.g. 0 1")
     p.add_argument("--out", default=None, help="CSV path (default results/deep_<dataset>.csv)")
     return resolve_args(p.parse_args(argv))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    _require_vouch()
     if args.device == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
@@ -1117,7 +1329,10 @@ def main(argv: Optional[List[str]] = None) -> int:
           f"smoke={args.smoke} seeds={args.seeds} rounds={args.rounds} "
           f"shadows={args.shadows} m={args.m} folds={args.folds} "
           f"real_twins={args.real_twins} reveal={args.reveal} cnn={args.cnn} "
-          f"canary_repeat={args.canary_repeat}", flush=True)
+          f"canary_repeat={args.canary_repeat} stage={args.stage} "
+          f"shadow_ids={args.shadow_ids} amp={args.amp}", flush=True)
+    if args.amp and device.type != "cuda":
+        print("--amp has no effect on this device; running in fp32", flush=True)
     t0 = time.time()
     if args.smoke:
         raw = smoke_raw(args)
@@ -1136,21 +1351,27 @@ def main(argv: Optional[List[str]] = None) -> int:
               flush=True)
     print(f"model params={H.P} data loaded ({time.time() - t0:.1f}s)", flush=True)
 
-    rows: List[Dict] = []
-    for seed in args.seeds:
-        run_seed(H, seed, rows)
-        write_csv(args.out, rows)
-        print(f"[seed {seed}] wrote {len(rows)} rows to {os.path.abspath(args.out)}", flush=True)
-
-    # The salt is revealed only now, after every audit has run.
-    reveal_path = os.path.splitext(args.out)[0] + "_reveal.json"
-    payload = {"mode": args.reveal}
-    if args.reveal == "salted":
-        assert hashlib.sha256(H.reveal_salt).hexdigest() == commit
-        payload.update({"commitment_sha256": commit, "salt_hex": H.reveal_salt.hex()})
-    with open(reveal_path, "w") as f:
-        json.dump(payload, f, indent=2)
-    print(f"reveal record written to {os.path.abspath(reveal_path)}", flush=True)
+    if args.stage == "all":
+        rows: List[Dict] = []
+        for seed in args.seeds:
+            run_seed(H, seed, rows, args.out)
+            write_csv(args.out, rows)
+            print(f"[seed {seed}] wrote {len(rows)} rows to {os.path.abspath(args.out)}", flush=True)
+        # The salt is revealed only now, after every audit has run.
+        write_reveal(os.path.splitext(args.out)[0] + "_reveal.json", args, H, commit)
+    else:
+        reveal_paths = []
+        for seed in args.seeds:
+            csv_p, npz_p, rev_p, _ = stage_paths(args, seed, args.stage, args.shadow_ids)
+            srows: List[Dict] = []
+            res = run_seed(H, seed, srows, csv_p, args.stage, args.shadow_ids)
+            write_csv(csv_p, srows)
+            save_stage(npz_p, args, device, res["st"],
+                       res["tg"] if args.stage == "targets" else res["sh"], args.stage)
+            print(f"[seed {seed}] wrote {len(srows)} rows to {os.path.abspath(csv_p)}", flush=True)
+            reveal_paths.append(rev_p)
+        for rev_p in reveal_paths:
+            write_reveal(rev_p, args, H, commit)
     print(f"done in {time.time() - t0:.1f}s", flush=True)
     return 0
 
