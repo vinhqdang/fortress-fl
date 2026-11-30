@@ -48,9 +48,44 @@ def entanglement_scores(fl: UnlearnableFL, wave: Sequence[str]) -> Dict[str, flo
     return {c: sums[c] / cnts[c] for c in sums}
 
 
+def random_subset(fl: UnlearnableFL, wave: Sequence[str], q: float, min_clients: int = 4,
+                  seed: Optional[int] = None) -> List[str]:
+    """
+    Uniform random ``q`` fraction of the retained clients (same size as the
+    entanglement selection). The draw is seeded by ``fl.seed + 17 + offset``, where
+    offset is ``seed`` or 0 when ``seed`` is None. ``fl.seed`` is the experiment seed
+    the federation was built with, so the default draw varies across experiment seeds
+    and is independent of the stored updates. Callers that pass ``seed`` explicitly
+    control the offset themselves.
+    """
+    active = [c for c in fl.consent.active_clients() if c not in set(wave)]
+    if q >= 1.0:
+        return active
+    k = max(min_clients, int(np.ceil(q * len(active))))
+    offset = 0 if seed is None else seed
+    rng = np.random.default_rng(fl.seed + 17 + offset)
+    pick = rng.choice(len(active), size=min(k, len(active)), replace=False)
+    return [active[i] for i in sorted(pick)]
+
+
+def select_clients(fl: UnlearnableFL, wave: Sequence[str], q: float,
+                   selector: str = "entangle", seed: Optional[int] = None) -> List[str]:
+    """Retained clients used by recovery: 'entangle' or 'random' (same size)."""
+    return select_entangled(fl, wave, q, selector=selector, seed=seed)
+
+
 def select_entangled(fl: UnlearnableFL, wave: Sequence[str], q: float,
-                     min_clients: int = 4) -> List[str]:
-    """Top ``q`` fraction of the retained clients by entanglement score."""
+                     min_clients: int = 4, selector: str = "entangle",
+                     seed: int = 0) -> List[str]:
+    """
+    Top ``q`` fraction of the retained clients by entanglement score
+    (``selector='entangle'``, the default), or a uniform random subset of the same
+    size (``selector='random'``, see ``random_subset``).
+    """
+    if selector == "random":
+        return random_subset(fl, wave, q, min_clients, seed)
+    if selector != "entangle":
+        raise ValueError(f"unknown selector {selector!r}")
     active = [c for c in fl.consent.active_clients() if c not in set(wave)]
     if q >= 1.0:
         return active
@@ -65,7 +100,8 @@ def incremental_certified_recovery(fl: UnlearnableFL, wave: Sequence[str], manif
                                    max_rounds: int = 60, q: float = 1.0,
                                    val: Optional[Dict] = None, max_drop: float = 0.03,
                                    reveal_source: str = "seeded", seed: Optional[int] = None,
-                                   commit: bool = True, require_power: bool = True) -> Dict:
+                                   commit: bool = True, require_power: bool = True,
+                                   selector: str = "entangle") -> Dict:
     """
     Subtract the wave's stored contributions, then run recovery rounds in blocks of
     ``block`` and audit after every block (including block 0), releasing the first
@@ -75,7 +111,8 @@ def incremental_certified_recovery(fl: UnlearnableFL, wave: Sequence[str], manif
     and sum_k alpha_k <= alpha, so by the union bound the probability that a leaky
     model is ever released as certified is at most alpha, whatever the dependence
     between the successive models. ``q < 1`` restricts recovery to the most
-    entangled retained clients (see ``select_entangled``).
+    entangled retained clients (see ``select_entangled``); ``selector='random'``
+    replaces that ranking by a uniform random subset of the same size.
     """
     f = copy.deepcopy(fl)
     T = f.round
@@ -86,8 +123,9 @@ def incremental_certified_recovery(fl: UnlearnableFL, wave: Sequence[str], manif
                            seed=seed, model=fl.model)
     audit_power = pre.status == "REVOKED"
 
+    # Rank on the original stored updates: subtract removes the wave's entries.
+    active = select_entangled(fl, wave, q, selector=selector)
     f.unlearn(req, "subtract")                       # no client cost
-    active = select_entangled(f, wave, q)
     theta, reps = f.theta.copy(), dict(f.reputations)
     cost = {"bytes": 0.0, "flops": 0.0, "energy_j": 0.0, "rounds": 0}
     attempts, done, k = [], 0, 1

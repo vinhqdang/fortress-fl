@@ -16,10 +16,10 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from ..crypto.pedersen import setup_pedersen_commitment, commit_gradient, verify_commitment
 from ..aggregation.spectral_clustering import (
     spectral_clustering_byzantine_detection, compute_similarity_matrix)
 from ..aggregation.reputation import update_reputations
+from . import commit_ec
 from .provenance import ProvenanceLedger, ConsentRegistry, digest_array
 from .models import LinearModel
 
@@ -41,7 +41,7 @@ class CostModel:
     ``scaled`` to explore sensitivity.
     """
     bytes_per_param: int = 4          # float32 on the wire
-    commitment_bytes: int = 64        # 512-bit group element
+    commitment_bytes: int = 33        # compressed secp256k1 point (commit_ec)
     e_flop_j: float = 1e-9            # joules per floating point operation
     e_bit_j: float = 1e-7             # joules per transmitted/received bit
 
@@ -92,6 +92,9 @@ class UnlearnableFL:
                  cost_model: Optional[CostModel] = None, store_updates: bool = True,
                  model=None, dropout: float = 0.0, max_staleness: int = 0,
                  join_round: Optional[Dict[str, int]] = None):
+        # comm_params and security_param are kept for backward compatibility only:
+        # gradients are committed with the secp256k1 scheme in commit_ec, so no
+        # modular group is generated any more.
         self.clients = {c["id"]: c for c in clients}
         self.ids = [c["id"] for c in clients]
         self.model = model if model is not None else LinearModel(dim)
@@ -109,9 +112,6 @@ class UnlearnableFL:
         self.seed = seed
         self.cost = cost_model or CostModel()
         self.store_updates = store_updates
-        if comm_params is None:
-            with contextlib.redirect_stdout(io.StringIO()):
-                comm_params = setup_pedersen_commitment(security_param)
         self.comm_params = comm_params
         self.reset()
 
@@ -165,13 +165,12 @@ class UnlearnableFL:
 
     def _aggregate(self, ids, grads, theta, reps, t, noise_seed):
         """One TrustChain round with a separation gate on the cluster split."""
-        p, q, g_, h_ = self.comm_params
         coms, opens = [], []
         for g in grads:
-            com, op = commit_gradient(g, p, q, g_, h_)
+            com, op = commit_ec.commit_gradient(g)
             coms.append(com)
             opens.append(op)
-        ok = [verify_commitment(g, c, o, p, q, g_, h_)
+        ok = [commit_ec.verify_commitment(g, c, o)
               for g, c, o in zip(grads, coms, opens)]
         keep = [i for i, v in enumerate(ok) if v]
         flagged = [ids[i] for i, v in enumerate(ok) if not v]

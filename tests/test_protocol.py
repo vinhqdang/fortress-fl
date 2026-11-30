@@ -1,0 +1,295 @@
+"""Tests for the commitment, escrow and sealed-audit protocol components."""
+
+import copy
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from fortress_fl.unlearning import (UnlearnableFL, UnlearnRequest, ShardedFL, data,
+                                    plant_canaries, plant_real_twins, commit_ec, escrow,
+                                    make_gaussian_pairs, regenerate_manifest, fold_manifests,
+                                    check_commit_before_reveal, sealed_icr, canary_scrub,
+                                    adaptive_scrub_attack, per_client_alarm, partial_wave_theta,
+                                    SeedEscrow, LinearModel)
+
+from fortress_fl.unlearning.provenance import ProvenanceLedger
+from fortress_fl.unlearning.canary import pair_scores
+from fortress_fl.unlearning.sealed import _check_folds, assign_real_twin_folds
+
+
+def memorise(theta, model, pairs, steps=300, lr=1.0):
+    """Gradient descent on the in-twins only (a model that has memorised them)."""
+    X = np.array([p["in"][0] for p in pairs])
+    y = np.array([p["in"][1] for p in pairs])
+    theta = theta.copy()
+    for _ in range(steps):
+        theta = theta - lr * model.grad(theta, X, y)
+    return theta
+
+
+def margin_advantage(theta, pairs, model):
+    return float(np.mean([pair_scores(theta, p, model)["margin"] for p in pairs]))
+
+
+def test_ec_commitment_verify_and_binding():
+    rng = np.random.default_rng(0)
+    g = rng.normal(size=40)
+    com, r = commit_ec.commit_gradient(g)
+    assert len(com) == commit_ec.COMMITMENT_BYTES == 33
+    assert 1 <= r < commit_ec.N
+    assert commit_ec.verify_commitment(g, com, r)
+    assert not commit_ec.verify_commitment(g + 1e-3, com, r)        # binding to the gradient
+    assert not commit_ec.verify_commitment(g, com, r + 1)           # wrong blinding factor
+    assert not commit_ec.verify_commitment(g, com, 0)               # out-of-range opening
+    com2, _ = commit_ec.commit_gradient(g)
+    assert com2 != com                                              # hiding: fresh blinding
+
+
+def test_shamir_reconstruction_thresholds():
+    secret = escrow.new_seed()
+    shares = escrow.share_secret(secret, 5, 3)
+    assert escrow.reconstruct_secret(shares[:3]) == secret
+    assert escrow.reconstruct_secret(shares[2:]) == secret
+    assert escrow.reconstruct_secret(shares) == secret
+    assert escrow.reconstruct_secret(shares[:2]) != secret          # below threshold: no secret
+    assert 0 <= secret < 2 ** 256
+
+
+def test_seed_escrow_recovers_from_threshold_witnesses():
+    E = SeedEscrow(["W1", "W2", "W3"], threshold=2)
+    seeds = {f"C{i:02d}": escrow.new_seed() for i in range(4)}
+    for c, s in seeds.items():
+        E.deposit(c, s)
+    assert E.recover("C01", ["W1", "W3"]) == seeds["C01"]
+    assert E.recover("C02", ["W1", "W2", "W3"]) == seeds["C02"]
+    assert E.share_bytes() == 66 * 3 * 4
+    try:
+        E.recover("C00", ["W2"])
+        raise AssertionError("expected ValueError below threshold")
+    except ValueError:
+        pass
+
+
+def test_regenerate_manifest_matches_planted_gaussian():
+    clients, _, info = data.build_federation("synthetic", n_clients=4, n_per_client=10,
+                                             dim=12, seed=11)
+    D = info["dim"]
+    seeds = {c["id"]: 500 + i for i, c in enumerate(clients)}
+    man = plant_canaries(clients, 7, D, seeds=seeds, n_folds=3)
+    for c in clients:
+        again = regenerate_manifest(seeds[c["id"]], 7, D, 1.0, n_folds=3)
+        assert again["sha256"] == man[c["id"]]["sha256"]
+        assert again["fold_sha256"] == man[c["id"]]["fold_sha256"]
+        assert len(again["fold_sha256"]) == 3
+        pts = make_gaussian_pairs(seeds[c["id"]], 7, D, 1.0)
+        assert all(np.array_equal(a["in"][0], b["in"][0]) for a, b in zip(pts, man[c["id"]]["pairs"]))
+
+
+def test_fold_manifests_partitions_pairs():
+    clients, _, info = data.build_federation("synthetic", n_clients=3, n_per_client=8,
+                                             dim=10, seed=12)
+    man = plant_canaries(clients, 9, info["dim"], seed=12, n_folds=3)
+    parts = [fold_manifests(man, f) for f in range(3)]
+    for c in man:
+        assert sum(len(p[c]["pairs"]) for p in parts) == len(man[c]["pairs"]) == 9
+        assert all(p["fold"] == f for f, pm in enumerate(parts) for p in pm[c]["pairs"])
+        assert parts[0][c]["sha256"] == man[c]["sha256"]          # other keys preserved
+
+
+def test_sealed_icr_passes_commit_before_reveal():
+    clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
+                                                dim=64, seed=13)
+    man = plant_canaries(clients, 6, info["dim"], seed=13, n_folds=4)     # 3 audit folds + pilot
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=13, security_param=256)
+    fl.train(12)
+    tg = [c["id"] for c in clients[:5]]
+    g = copy.deepcopy(fl)
+    r = sealed_icr(g, tg, man, n_folds=4, eps=0.3, block=2, max_rounds=4, seed=0, commit=True)
+    assert set(r["folds_used"]) <= {0, 1, 2} and r["folds_used"] == list(range(len(r["attempts"])))
+    assert r["audit_power"] is not None
+    assert any(rec["event"] == "audit_result" and rec["fold"] == "pilot" for rec in g.ledger.records)
+    chk = check_commit_before_reveal(g.ledger)
+    assert chk["passed"] and chk["violations"] == []
+    assert g.ledger.verify_chain()
+
+
+def test_pilot_repeats_are_not_audit_repeats():
+    led = ProvenanceLedger()
+    for _ in range(3):                                           # pilot re-run is allowed
+        led.log_audit_commit(["C00"], "pilot", "h")
+        led.log_audit_result(["C00"], "pilot", "REVOKED", 4)
+    led.log_audit_commit(["C00"], 0, "h")
+    led.log_audit_result(["C00"], 0, "UNDETERMINED", 4)
+    assert check_commit_before_reveal(led)["passed"]
+    led.log_audit_commit(["C00"], 0, "h2")                       # real audit fold repeated
+    assert not check_commit_before_reveal(led)["passed"]
+    led2 = ProvenanceLedger()
+    led2.log_audit_result(["C00"], "pilot", "ISSUED", 4)         # pilot result before commit
+    assert not check_commit_before_reveal(led2)["passed"]
+
+
+def test_growing_blocks_are_capped_and_fallback_retrains():
+    clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
+                                                dim=64, seed=22)
+    T, max_rounds = 20, 30
+    man = plant_canaries(clients, 10, info["dim"], seed=22, n_folds=5)  # 4 audit folds + pilot
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=22, security_param=256)
+    fl.train(T)
+    tg = [c["id"] for c in clients[:5]]
+    g = copy.deepcopy(fl)
+    eps_impossible = 0.01                                        # no audit can be ISSUED
+    r = sealed_icr(g, tg, man, n_folds=5, eps=eps_impossible, block=5, max_rounds=max_rounds,
+                   seed=0, commit=True)
+    assert [a["rounds"] for a in r["attempts"]] == [0, 5, 15, 30]   # 5, 10, then truncated to 15
+    assert r["recovery_rounds"] <= max_rounds
+    assert r["fallback"] is True and r["status"] == "RETRAINED"
+    assert r["cost"]["rounds"] == r["recovery_rounds"] + T          # worst case max_rounds + T
+    ref = copy.deepcopy(fl).unlearn(UnlearnRequest("client", client=tg[0], clients=tg),
+                                    "retrain")["theta"]
+    assert np.allclose(r["theta"], ref)
+    assert check_commit_before_reveal(g.ledger)["passed"]
+
+
+def test_commit_before_reveal_detects_bad_ledgers():
+    led = ProvenanceLedger()
+    led.log_audit_result(["C00", "C01"], 0, "ISSUED", 8)
+    led.log_audit_commit(["C00", "C01"], 0, "h")
+    chk = check_commit_before_reveal(led)
+    assert not chk["passed"] and chk["violations"][0]["reason"] == "result before commit"
+
+    led = ProvenanceLedger()
+    led.log_audit_commit(["C00"], 1, "h1")
+    led.log_audit_result(["C00"], 1, "UNDETERMINED", 4)
+    led.log_audit_commit(["C00"], 1, "h2")                       # same fold audited again
+    chk = check_commit_before_reveal(led)
+    assert not chk["passed"] and any(v["reason"] == "fold audited twice" for v in chk["violations"])
+
+    led = ProvenanceLedger()
+    led.log_audit_commit(["C00"], 0, "h")
+    led.log_audit_result(["C00"], 0, "UNDETERMINED", 4)
+    led.log_audit_commit(["C00"], 1, "h")
+    led.log_audit_result(["C00"], 1, "ISSUED", 4)
+    assert check_commit_before_reveal(led)["passed"]
+
+
+def test_canary_scrub_lowers_margin_advantage():
+    clients, _, info = data.build_federation("synthetic", n_clients=3, n_per_client=10,
+                                             dim=60, seed=14)
+    model = LinearModel(info["dim"])
+    man = plant_canaries(clients, 20, info["dim"], seed=14)
+    pairs = man[clients[0]["id"]]["pairs"]
+    theta = memorise(np.zeros(model.n_params), model, pairs)
+    before = margin_advantage(theta, pairs, model)
+    scrubbed = canary_scrub(theta, model, pairs)                 # new defaults: lr=2.0, 3000 steps
+    after = margin_advantage(scrubbed, pairs, model)
+    assert before > 0 and after < before / 2
+    assert np.all(np.isfinite(scrubbed))
+
+
+def test_real_twin_folds_partition_and_commit():
+    clients, test, info = data.build_federation("synthetic", n_clients=6, n_per_client=24,
+                                                dim=32, seed=19)
+    man = plant_real_twins(clients, pair_fraction=1.0, seed=19)
+    fm = assign_real_twin_folds(man, 4, seed=19)
+    key = lambda p: p["in"][0].tobytes()
+    for cid in man:
+        pairs = fm[cid]["pairs"]
+        assert len(pairs) == len(man[cid]["pairs"]) > 0 and all(p["fold"] in range(4) for p in pairs)
+        parts = [{key(p) for p in fold_manifests(fm, f)[cid]["pairs"]} for f in range(4)]
+        sizes = [len(s) for s in parts]
+        assert sum(sizes) == len(pairs)                                  # disjoint folds
+        assert set().union(*parts) == {key(p) for p in man[cid]["pairs"]}  # cover all pairs
+        assert max(sizes) - min(sizes) <= 1                              # balanced
+        assert len(fm[cid]["fold_sha256"]) == 4 and len(set(fm[cid]["fold_sha256"])) == 4
+    again = assign_real_twin_folds(man, 4, seed=19)
+    assert all(again[c]["fold_sha256"] == fm[c]["fold_sha256"] for c in man)   # deterministic
+    other = assign_real_twin_folds(man, 4, seed=20)
+    assert any(other[c]["fold_sha256"] != fm[c]["fold_sha256"] for c in man)  # seed-dependent
+    try:
+        _check_folds(man, 4)                                                 # unfolded plant
+        raise AssertionError("unfolded manifest must be rejected")
+    except ValueError:
+        pass
+
+    led = ProvenanceLedger()
+    wave = list(fm)
+    for f in range(4):                                                   # commit, then reveal
+        led.log_audit_commit(wave, f, "h%d" % f)
+        led.log_audit_result(wave, f, "UNDETERMINED", 1)
+    assert check_commit_before_reveal(led)["passed"]
+
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=19, security_param=256)
+    fl.train(8)
+    tg = [c["id"] for c in clients[:4]]
+    g = copy.deepcopy(fl)
+    r = sealed_icr(g, tg, fm, n_folds=4, eps=0.3, block=2, max_rounds=4, seed=0, commit=True)
+    assert r["audit_power"] is not None and set(r["folds_used"]) <= {0, 1, 2}
+    assert check_commit_before_reveal(g.ledger)["passed"]
+    s = adaptive_scrub_attack(fl, tg, fm, 4, sealed=True, eps=0.3, seed=0, n_audits=3)
+    assert set(s["folds_revealed"]) <= {0, 1, 2} and np.all(np.isfinite(s["theta"]))
+
+
+def test_per_client_alarm_flags_memorised_client_only():
+    clients, _, info = data.build_federation("synthetic", n_clients=4, n_per_client=10,
+                                             dim=200, seed=15)
+    man = plant_canaries(clients, 30, info["dim"], seed=15)
+    model = LinearModel(info["dim"])
+    wave = [c["id"] for c in clients]
+    theta = memorise(np.zeros(model.n_params), model, man[wave[0]]["pairs"])
+    out = per_client_alarm(theta, man, wave, model, alpha=0.05)
+    assert wave[0] in out["flagged"] and out["any"]
+    assert out["log_e"][wave[0]] >= np.log(len(wave) / 0.05)
+    quiet = per_client_alarm(np.zeros(model.n_params), man, wave, model, alpha=0.05)
+    assert quiet["flagged"] == [] and not quiet["any"]
+
+
+def test_partial_wave_theta_is_finite():
+    clients, test, info = data.build_federation("synthetic", n_clients=8, n_per_client=12,
+                                                dim=16, seed=16)
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=16, security_param=256)
+    fl.train(6)
+    wave = [c["id"] for c in clients[:4]]
+    for kept in ([], wave[:1], wave[:2], wave):
+        th = partial_wave_theta(fl, wave, kept)
+        assert th.shape == fl.theta.shape and np.all(np.isfinite(th))
+
+
+def test_adaptive_attack_reports_audits():
+    clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
+                                                dim=64, seed=17)
+    man1 = plant_canaries(clients, 6, info["dim"], seed=17, n_folds=1)
+    man4 = plant_canaries(clients, 6, info["dim"], seed=17, n_folds=4)   # 3 audit folds + pilot
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=17, security_param=256)
+    fl.train(8)
+    wave = [c["id"] for c in clients[:5]]
+    for sealed, man, nf in ((False, man1, 1), (True, man4, 4)):
+        r = adaptive_scrub_attack(fl, wave, man, nf, sealed=sealed, eps=0.3, seed=0, n_audits=3)
+        assert 1 <= len(r["statuses"]) <= 3
+        assert r["final_status"] == r["statuses"][-1]
+        assert np.all(np.isfinite(r["theta"]))
+
+
+def test_unlearnable_fl_with_ec_commitments():
+    clients, test, info = data.build_federation("synthetic", n_clients=8, n_per_client=20,
+                                                dim=24, seed=18)
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=18)
+    assert fl.comm_params is None
+    fl.train(6)
+    assert np.all(np.isfinite(fl.theta))
+    tg = [clients[0]["id"], clients[1]["id"]]
+    out = fl.unlearn(UnlearnRequest("client", client=tg[0], clients=tg), "subtract")
+    assert np.all(np.isfinite(out["theta"]))
+    assert fl.ledger.verify_chain() and fl.ledger.audit_exclusion(tg, out["model_hash"])["passed"]
+    assert fl.cost.commitment_bytes == 33
+    sh = ShardedFL(clients, info["dim"], n_shards=2, participation=1.0, seed=18)
+    assert np.all(np.isfinite(sh.train(2)))
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

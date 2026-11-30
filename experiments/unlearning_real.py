@@ -60,7 +60,8 @@ def build(cfg, seed, poison=0, target=None):
         man = plant_real_twins(clients, pair_fraction=cfg.get("pair_frac", 0.5), seed=seed)
     else:
         man = plant_canaries(clients, cfg["m"], dim, seed=seed, scale=cfg.get("scale", 1.0),
-                             kind=cfg.get("ckind", "gaussian"))
+                             kind=cfg.get("ckind", "gaussian"), seeds=cfg.get("secret_seeds"),
+                             n_folds=cfg.get("n_folds", 1))
     honest = [c["id"] for c in clients if not c["byzantine"]]
     if target is not None:
         tg = [honest[(target + i) % len(honest)] for i in range(cfg["W"])]

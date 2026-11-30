@@ -18,6 +18,11 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 GENESIS = "0" * 64
+PILOT_FOLD = "pilot"           # power-check fold: never used for a certificate
+
+
+def _fold_key(fold):
+    return fold if isinstance(fold, str) else int(fold)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -158,6 +163,17 @@ class ProvenanceLedger:
         return self._append({"event": "release", "model_hash": model_hash,
                              "note": note})
 
+    def log_audit_commit(self, wave: List[str], fold, model_hash: str) -> Dict:
+        """Commit to the model under audit before the fold's pairs are revealed.
+        ``fold`` is an audit fold index or ``PILOT_FOLD``."""
+        return self._append({"event": "audit_commit", "wave": list(wave),
+                             "fold": _fold_key(fold), "model_hash": model_hash})
+
+    def log_audit_result(self, wave: List[str], fold, status: str, n_pairs: int) -> Dict:
+        """Record the outcome of an audit on a fold that was revealed after its commit."""
+        return self._append({"event": "audit_result", "wave": list(wave),
+                             "fold": _fold_key(fold), "status": status, "n_pairs": int(n_pairs)})
+
     # -- queries -----------------------------------------------------------
     def verify_chain(self) -> bool:
         prev = GENESIS
@@ -253,6 +269,40 @@ class ProvenanceLedger:
         report["passed"] = (report["chain_valid"] and
                             all(report["checks"].values()))
         return report
+
+
+def check_commit_before_reveal(ledger: ProvenanceLedger) -> Dict:
+    """
+    Check the commit-then-reveal discipline of the sealed audits in a ledger:
+    (a) every audit_result is preceded by an audit_commit for the same wave and fold,
+    (b) no audit fold is audited twice (two commits) for the same wave.
+    The pilot fold is exempt from (b): it is revealed once per power check and is
+    never used for a certificate, so repeating it does not spend audit error budget.
+    """
+    commits: Dict[tuple, int] = {}
+    pilot_commits = set()
+    violations = []
+    for rec in ledger.records:
+        if rec["event"] not in ("audit_commit", "audit_result"):
+            continue
+        wk = tuple(sorted(rec["wave"]))
+        key = (wk, rec["fold"])
+        if rec["fold"] == PILOT_FOLD:
+            if rec["event"] == "audit_commit":
+                pilot_commits.add(wk)
+            elif wk not in pilot_commits:
+                violations.append({"idx": rec["idx"], "reason": "result before commit",
+                                   "fold": rec["fold"], "wave": list(rec["wave"])})
+            continue
+        if rec["event"] == "audit_commit":
+            commits[key] = commits.get(key, 0) + 1
+            if commits[key] > 1:
+                violations.append({"idx": rec["idx"], "reason": "fold audited twice",
+                                   "fold": rec["fold"], "wave": list(rec["wave"])})
+        elif commits.get(key, 0) == 0:
+            violations.append({"idx": rec["idx"], "reason": "result before commit",
+                               "fold": rec["fold"], "wave": list(rec["wave"])})
+    return {"passed": not violations, "violations": violations}
 
 
 def sign_certificate(payload: Dict, key: bytes) -> Dict:
