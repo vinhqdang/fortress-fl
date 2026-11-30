@@ -217,25 +217,93 @@ def _safe_extract(tar_path: str, dest: str) -> None:
             tf.extractall(dest)
 
 
-def load_cifar(a) -> Dict:
+HF_CIFAR_URL = "https://huggingface.co/datasets/uoft-cs/cifar10/resolve/main/plain_text/{name}"
+HF_CIFAR_FILES = {"train": "train-00000-of-00001.parquet",
+                  "test": "test-00000-of-00001.parquet"}
+
+
+def _download(url: str, dest: str) -> None:
+    t0 = time.time()
+    part = dest + ".part"
+    with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+    os.replace(part, dest)
+    print(f"downloaded {os.path.basename(dest)}: {os.path.getsize(dest) / 1e6:.1f} MB "
+          f"in {time.time() - t0:.1f}s", flush=True)
+
+
+def _read_hf_split(path: str):
+    import io
+    import pandas as pd
+    from PIL import Image
+
+    df = pd.read_parquet(path, columns=["img", "label"])
+    X = np.empty((len(df), 32, 32, 3), np.uint8)
+    for i, cell in enumerate(df["img"].values):
+        X[i] = np.asarray(Image.open(io.BytesIO(cell["bytes"])).convert("RGB"), np.uint8)
+    return X, df["label"].to_numpy(np.int64)
+
+
+def load_cifar_hf(a):
+    """CIFAR-10 from the Hugging Face parquet files (uoft-cs/cifar10). Returns the
+    same uint8 NHWC arrays and int64 labels as the torchvision path."""
+    root = os.path.join(a.data_dir, "cifar10_hf")
+    os.makedirs(root, exist_ok=True)
+    out = {}
+    for split, name in HF_CIFAR_FILES.items():
+        path = os.path.join(root, name)
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            _download(HF_CIFAR_URL.format(name=name), path)
+        try:
+            out[split] = _read_hf_split(path)
+        except Exception:
+            os.remove(path)  # corrupt cache: fetch again on the next run
+            raise
+    (tr_X, tr_y), (te_X, te_y) = out["train"], out["test"]
+    for split, X, y, n in (("train", tr_X, tr_y, 50000), ("test", te_X, te_y, 10000)):
+        counts = np.bincount(y, minlength=10)
+        if X.shape != (n, 32, 32, 3) or not np.array_equal(counts, np.full(10, n // 10)):
+            raise ValueError(f"unexpected CIFAR-10 {split} split: shape {X.shape}, "
+                             f"class counts {counts.tolist()}")
+    return tr_X, tr_y, te_X, te_y
+
+
+def load_cifar_torchvision(a):
     from torchvision import datasets
 
     tr = datasets.CIFAR10(root=a.data_dir, train=True, download=True)
     te = datasets.CIFAR10(root=a.data_dir, train=False, download=True)
+    return (np.asarray(tr.data), np.asarray(tr.targets, np.int64),
+            np.asarray(te.data), np.asarray(te.targets, np.int64))
+
+
+def load_cifar(a) -> Dict:
+    tr_X = tr_y = te_X = te_y = None
+    if a.cifar_source == "hf":
+        try:
+            tr_X, tr_y, te_X, te_y = load_cifar_hf(a)
+            print("CIFAR-10 loaded from Hugging Face uoft-cs/cifar10", flush=True)
+        except Exception as exc:
+            print(f"CIFAR-10 Hugging Face load failed ({type(exc).__name__}: {exc}); "
+                  "falling back to torchvision", flush=True)
+    if tr_X is None:
+        tr_X, tr_y, te_X, te_y = load_cifar_torchvision(a)
 
     def norm(x_uint8):
         x = (x_uint8.astype(np.float32) / 255.0 - CIFAR_MEAN) / CIFAR_STD
         return np.ascontiguousarray(x.transpose(0, 3, 1, 2))
 
-    train_X = norm(np.asarray(tr.data))
-    train_y = np.asarray(tr.targets, np.int64)
-    test_X_all = norm(np.asarray(te.data))
-    test_y_all = np.asarray(te.targets, np.int64)
+    test_X_all = norm(te_X)
+    test_y_all = te_y
     perm = np.random.default_rng(12345).permutation(len(test_y_all))
     t_idx, v_idx, p_idx = perm[:2000], perm[2000:2500], perm[2500:]  # pool: remaining 7500
     return {
         "dataset": "cifar10", "partition": "dirichlet", "n_classes": 10,
-        "train_X": train_X, "train_y": train_y,
+        "train_X": norm(tr_X), "train_y": tr_y,
         "pool_X": test_X_all[p_idx], "pool_y": test_y_all[p_idx],
         "val_X": test_X_all[v_idx], "val_y": test_y_all[v_idx],
         "test_X": test_X_all[t_idx], "test_y": test_y_all[t_idx],
@@ -783,6 +851,13 @@ def _fmt(x):
     return x
 
 
+def _set_ulira(e: Dict, lr: np.ndarray, thr: float) -> None:
+    mean = float(lr.mean())
+    e["row"]["ulira_mean_lr"] = _fmt(mean)
+    e["row"]["ulira_frac_pos"] = _fmt(float((lr > 0).mean()))
+    e["row"]["ulira_leaky"] = int(mean > thr)
+
+
 def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
     a = H.args
     t0 = time.time()
@@ -815,72 +890,16 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
     PS_r = stack_pairs(H, wave, "rt") if a.real_twins else None
     XR, yR = real_records(H, wave)
 
-    res: List[Dict] = [{"method": "none", "theta": theta_T, "cr": 0, "canary": None}]
+    models: List[Dict] = []
 
-    th, c = H.train(seed, W, T)
-    res.append({"method": "retrain", "theta": th, "cr": c["client_rounds"], "canary": None})
-    print(f"[seed {seed}] retrain done ({time.time() - t0:.1f}s)", flush=True)
-
-    th, c = H.train_early(seed, W, T, val_T, a.early_tol)
-    res.append({"method": "retrain_early", "theta": th, "cr": c["client_rounds"], "canary": None})
-    print(f"[seed {seed}] retrain_early done after {c['rounds']} rounds", flush=True)
-
-    th_s = subtract(H, theta_T, rec, W)
-    res.append({"method": "subtract", "theta": th_s, "cr": 0, "canary": None})
-
-    th, last, info = icr(H, theta_T, rec, W, seed, T, PS_c)
-    res.append({"method": "icr", "theta": th, "cr": info["client_rounds"], "canary": last})
-    print(f"[seed {seed}] icr: {info['rounds']} recovery rounds, {len(info['attempts'])} audits, "
-          f"final {last['status']} at level {last['level']:.4g}", flush=True)
-
-    th, c = federaser(H, seed, rec, W)
-    res.append({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None})
-
-    th = fedrecovery(H, theta_T, th_s, seed)
-    res.append({"method": "fedrecovery", "theta": th, "cr": 0, "canary": None})
-    print(f"[seed {seed}] operators done ({time.time() - t0:.1f}s)", flush=True)
-
-    # Shadows: S federations with W ("in") and S retrained without W ("out").
-    S = a.shadows
-    sh_in, sh_out = [], []
-    for j in range(S):
-        sj = 100000 * seed + 1000 + j
-        th_in, _ = H.train(sj, set(), T)
-        th_out, c_out = H.train(sj, W, T)
-        sh_in.append(th_in)
-        sh_out.append((th_out, c_out))
-    print(f"[seed {seed}] shadows trained ({time.time() - t0:.1f}s)", flush=True)
-
-    full_fit, loo_fits, thr = None, [], float("nan")
-    phi_out_list: List[np.ndarray] = []
-    if len(yR) > 0 and S >= 2:
-        phi_in = np.stack([phi_of(H, th, XR, yR) for th in sh_in])
-        phi_out_list = [phi_of(H, th, XR, yR) for th, _ in sh_out]
-        phi_out = np.stack(phi_out_list)
-        full_fit = fit_ulira(phi_in, phi_out)
-        loo_fits = [fit_ulira(phi_in, np.delete(phi_out, j, 0)) for j in range(S)]
-        loo_scores = [float(lr_vector(phi_out[j], loo_fits[j]).mean()) for j in range(S)]
-        thr = float(np.percentile(loo_scores, 95))
-    for j, (th, c_out) in enumerate(sh_out):
-        res.append({"method": f"out_shadow_{j}", "theta": th, "cr": c_out["client_rounds"],
-                    "canary": None, "out_j": j})
-
-    # Audit every model
-    for e in res:
+    def emit(e: Dict) -> None:
+        """Audit one model as soon as it is trained and checkpoint the CSV, so a killed
+        session loses at most the model being trained. ULiRA fields are filled once
+        all shadows exist."""
         if e["canary"] is None:
             e["canary"] = audit_pairs(H, e["theta"], PS_c, a.alpha, seed, f"{e['method']}|canary|0")
         e["real"] = (audit_pairs(H, e["theta"], PS_r, a.alpha, seed, f"{e['method']}|real|0")
                      if PS_r is not None else None)
-        if full_fit is not None:
-            if "out_j" in e:  # leave-one-out fit excluding this out-shadow
-                j = e["out_j"]
-                lr = lr_vector(phi_out_list[j], loo_fits[j])
-            else:
-                lr = lr_vector(phi_of(H, e["theta"], XR, yR), full_fit)
-            e["lr_mean"], e["lr_frac"] = float(lr.mean()), float((lr > 0).mean())
-            e["leaky"] = int(e["lr_mean"] > thr)
-        else:
-            e["lr_mean"], e["lr_frac"], e["leaky"] = float("nan"), float("nan"), ""
         acc = H.test_acc(e["theta"])
         cr = e["cr"]
         row = {
@@ -890,18 +909,82 @@ def run_seed(H: Harness, seed: int, rows: List[Dict]) -> None:
             "alpha_level": e["canary"]["level"],
             "status_real": e["real"]["status"] if e["real"] is not None else "NA",
             "delta_upper_real": _fmt(e["real"]["delta_upper"]) if e["real"] is not None else "",
-            "ulira_mean_lr": _fmt(e["lr_mean"]), "ulira_frac_pos": _fmt(e["lr_frac"]),
-            "ulira_leaky": e["leaky"], "acc": round(acc, 6), "client_rounds": cr,
+            "ulira_mean_lr": "", "ulira_frac_pos": "", "ulira_leaky": "",
+            "acc": round(acc, 6), "client_rounds": cr,
             "bytes": int(cr * (2 * H.P * 4 + BYTES_OVERHEAD)), "n_params": H.P,
             "n_clients": N, "wave_size": len(wave), "m": a.m, "folds": a.folds,
             "reveal_mode": a.reveal,
         }
+        e["row"] = row
+        models.append(e)
         rows.append(row)
         print(f"[seed {seed}] {e['method']:<14} canary={row['status_canary']:<12} "
               f"dU={row['delta_upper_canary']!s:<8.8} alpha={row['alpha_level']:.4g} "
-              f"real={row['status_real']:<12} ulira_lr={row['ulira_mean_lr']!s:<10.10} "
-              f"leaky={row['ulira_leaky']!s:<3} acc={acc:.4f} client_rounds={cr} "
+              f"real={row['status_real']:<12} acc={acc:.4f} client_rounds={cr} "
               f"bytes={row['bytes']}", flush=True)
+        write_csv(a.out, rows)
+
+    emit({"method": "none", "theta": theta_T, "cr": 0, "canary": None})
+
+    th, c = H.train(seed, W, T)
+    emit({"method": "retrain", "theta": th, "cr": c["client_rounds"], "canary": None})
+    print(f"[seed {seed}] retrain done ({time.time() - t0:.1f}s)", flush=True)
+
+    th, c = H.train_early(seed, W, T, val_T, a.early_tol)
+    emit({"method": "retrain_early", "theta": th, "cr": c["client_rounds"], "canary": None})
+    print(f"[seed {seed}] retrain_early done after {c['rounds']} rounds", flush=True)
+
+    th_s = subtract(H, theta_T, rec, W)
+    emit({"method": "subtract", "theta": th_s, "cr": 0, "canary": None})
+
+    th, last, info = icr(H, theta_T, rec, W, seed, T, PS_c)
+    emit({"method": "icr", "theta": th, "cr": info["client_rounds"], "canary": last})
+    print(f"[seed {seed}] icr: {info['rounds']} recovery rounds, {len(info['attempts'])} audits, "
+          f"final {last['status']} at level {last['level']:.4g}", flush=True)
+
+    th, c = federaser(H, seed, rec, W)
+    emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None})
+
+    th = fedrecovery(H, theta_T, th_s, seed)
+    emit({"method": "fedrecovery", "theta": th, "cr": 0, "canary": None})
+    print(f"[seed {seed}] operators done ({time.time() - t0:.1f}s)", flush=True)
+
+    # Shadows: S federations with W ("in") and S retrained without W ("out").
+    S = a.shadows
+    sh_in: List[torch.Tensor] = []
+    sh_out: List[Dict] = []
+    for j in range(S):
+        sj = 100000 * seed + 1000 + j
+        th_in, _ = H.train(sj, set(), T)
+        sh_in.append(th_in)
+        print(f"[seed {seed}] shadow {j + 1}/{S} in done ({time.time() - t0:.1f}s)", flush=True)
+        th_out, c_out = H.train(sj, W, T)
+        e = {"method": f"out_shadow_{j}", "theta": th_out, "cr": c_out["client_rounds"],
+             "canary": None, "out_j": j}
+        emit(e)
+        sh_out.append(e)
+        print(f"[seed {seed}] shadow {j + 1}/{S} out done ({time.time() - t0:.1f}s)", flush=True)
+    print(f"[seed {seed}] shadows trained ({time.time() - t0:.1f}s)", flush=True)
+
+    thr = float("nan")
+    if len(yR) > 0 and S >= 2:
+        phi_in = np.stack([phi_of(H, th, XR, yR) for th in sh_in])
+        phi_out_list = [phi_of(H, e["theta"], XR, yR) for e in sh_out]
+        phi_out = np.stack(phi_out_list)
+        full_fit = fit_ulira(phi_in, phi_out)
+        loo_fits = [fit_ulira(phi_in, np.delete(phi_out, j, 0)) for j in range(S)]
+        loo_scores = [float(lr_vector(phi_out[j], loo_fits[j]).mean()) for j in range(S)]
+        thr = float(np.percentile(loo_scores, 95))
+        for e in models:
+            if "out_j" in e:  # leave-one-out fit excluding this out-shadow
+                lr = lr_vector(phi_out_list[e["out_j"]], loo_fits[e["out_j"]])
+            else:
+                lr = lr_vector(phi_of(H, e["theta"], XR, yR), full_fit)
+            _set_ulira(e, lr, thr)
+            print(f"[seed {seed}] ulira {e['method']:<14} mean_lr={e['row']['ulira_mean_lr']!s:<10.10} "
+                  f"frac_pos={e['row']['ulira_frac_pos']!s:<6.6} leaky={e['row']['ulira_leaky']}",
+                  flush=True)
+    write_csv(a.out, rows)
     print(f"[seed {seed}] ULiRA LOO threshold {thr:.4f} over {S} out-shadows; "
           f"seed time {time.time() - t0:.1f}s", flush=True)
 
@@ -932,6 +1015,8 @@ def parse_args(argv=None):
     p.add_argument("--per-client", type=int, default=100)
     p.add_argument("--dirichlet", type=float, default=0.3)
     p.add_argument("--data-dir", default="data")
+    p.add_argument("--cifar-source", choices=["hf", "torchvision"], default="hf",
+                   help="hf: parquet files of uoft-cs/cifar10 (falls back to torchvision on failure)")
     p.add_argument("--m", type=int, default=10, help="canary pairs per client")
     p.add_argument("--folds", type=int, default=1)
     p.add_argument("--real-twins", action="store_true")
