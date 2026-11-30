@@ -1102,6 +1102,10 @@ def run_targets(H: Harness, st: SimpleNamespace, rows: List[Dict], csv_path: str
           f"final {last['status']} at level {last['level']:.4g}, fallback={info['fallback']}, "
           f"last val_acc {last_att['val_acc']:.4f} utility_ok={last_att['utility_ok']}",
           flush=True)
+    for at in info["attempts"]:
+        print(f"[seed {seed}] icr audit k={at['k']} rounds={at['rounds']} status={at['status']} "
+              f"dU={at['delta_upper']:.4f} level={at['level']:.4g} val={at['val_acc']:.4f} "
+              f"utility_ok={at['utility_ok']}", flush=True)
 
     th, c = federaser(H, seed, rec, W)
     emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None}, val_T)
