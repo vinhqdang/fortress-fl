@@ -71,7 +71,7 @@ Experiments, baselines and attacks (Section~C) & New\\
 \FloatBarrier
 \section{Setup, cost model, baselines and attacks}
 \subsection{Setup}
-All CPU experiments use 20 seeds; the calibration checks use 40--60 runs per setting (Table~S3). The deep-model experiments are planned with 3 seeds (see Section~D).
+All CPU experiments use 20 seeds; the calibration checks use 40--60 runs per setting (Table~S3). The deep-model experiments were run with 3 seeds (Section~E; U-LiRA on 2).
 
 \textbf{Small models.} The synthetic fleet has 60 clients, $d=1024$ features, 12 real records and 6 canary pairs per client, a Dirichlet($\beta{=}1$) split over ten latent classes and 8\% label noise. UCI HAR~\cite{anguita2013,reyesortiz2013uci} has 30 subjects with 40 records each and 561 features. N-BaIoT~\cite{meidan2018} has nine devices split into 45 client sites with 40 records each; its features are $\operatorname{sign}(x)\log(1+|x|)$, standardised. The models are logistic regression and a 32-unit tanh MLP. Test records are held out per client. Training is full-batch local gradient descent with learning rate 1, update clipping at norm 1, $T=60$ rounds and participation $p=0.6$ (independent per client and round); reputations use rate 0.1 and penalty 0.2 and the spectral split is gated at margin 0.25; no differential-privacy noise is added unless stated. Each client plants $m=6$ canary pairs. The waves are 20 of 60 synthetic clients, 10 of 30 HAR subjects and 15 of 45 N-BaIoT clients (one third). Audits use $\epsilon=0.2$ and $\alpha=0.05$; reveal orders are seeded by the experiment seed, except in the calibration check that draws them from operating-system entropy.
 
