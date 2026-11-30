@@ -60,10 +60,52 @@ We build on the \ours{} robust aggregation pipeline~\cite{dang2026fortress} and 
 \section{Problem and Threat Model}\label{sec:threat}
 $N$ clients with local data $\mathcal D_c$ train $\theta\in\mathbb R^d$ for $T$ rounds of robust aggregation; in each round a client participates with probability $p$. A \emph{revocation wave} $\mathcal W$ of $W$ clients withdraws consent (or is found poisoned). The operator must release $\theta_u$ without their influence and evidence a third party can check. The operator is \emph{cost-cutting but accountable}: it follows the protocol's interfaces (it commits models and opens what the ledger demands) but may choose any computation between them to save cost, including adapting to audit outcomes and to revealed canaries. Clients may be Byzantine during training and are not trusted to report forgetting. What is certified is the advantage a declared class of scores extracts from the wave's canaries on the released model, averaged over the wave; erasure in parameter space is not claimed. Table~\ref{tab:threat} lists the adversaries, defences, measurements and boundaries.
 
-\input{parts/tab_threat.tex}
+\begin{table*}[t]
+\centering
+\caption{Threat model: adversary capability, goal, defence, measured outcome and security boundary.}\label{tab:threat}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{3.0cm}p{2.6cm}p{3.6cm}p{3.6cm}p{4.45cm}@{}}
+\toprule
+Adversary and capability & Goal & Defence & Measured (Section) & Boundary (not covered) \\
+\midrule
+Operator rewrites and re-links its own ledger & hide a client's participation & witness anchoring every $a$ records, Ed25519 heads and certificates & chain alone: 0\% of rewrites caught; witnesses: 92, 89, 73, 2\% (anchor every 5, 10, 20, 60) & rewrites after the last anchor; collusion with all witnesses \\
+Operator filters canary-like records before training & pass without unlearning & indistinguishable twins (crossover, real-record), power check & removes 51--61\% of Gaussian canaries; un-unlearned model then certified in 1 and 9 of 20 waves & a detector that separates canaries from data breaks the canary--data link \\
+Operator adapts recovery to revealed pairs (scrub) & pass with residual influence on real data & commit-before-reveal, sealed folds (Thm.~\ref{thm:sealed}) & false certificates 37 of 60 waves unsealed, 5 of 60 sealed & scrubbing that generalises to the unrevealed canaries is bounded only for canaries, not for real records \\
+Operator unlearns only part of a wave & pass on the cohort average & cohort-average statement; per-client alarm at $\alpha/W$ & 1 of 10 kept: pooled certificate 95--100\%; alarm 70\% ($m{=}24$), 85\% ($m{=}48$) & needs $m\ge\log_2(W/\alpha)$ pairs per client (Prop.~A.4, Supp.) \\
+Revoking clients open a favourable subset & certificate by selective disclosure & strict reveal rule (unopened pairs scored extreme) & certified 12--20 of 20 with drop, 0 of 20 strict (Gaussian) & a client that refuses to open blocks its wave (denial of service) \\
+Client offline, decommissioned or poisoned & no certificate possible / denial of service & Shamir seed escrow, $u$ of $\ell$ witnesses regenerate the pairs & 25--50\% absent: 0 of 20 strict, 17--19 of 20 with escrow & $u$ colluding witnesses learn the coins of escrowed pairs \\
+Operator predicts the reveal order & bias the e-process & order from a public beacon or a salt committed before audit & calibration (Sec.~\ref{sec:cal}) & order known before the model commitment \\
+Byzantine clients during training & poison the model & spectral detection, reputation weights (FORTRESS-FL) & inherited; retraining and subtraction with 12 Byzantine clients (Supp.) & guarantees of the training-time aggregator \\
+Server compromise & invert stored updates & store cumulative contributions, encrypt at rest & storage (Sec.~\ref{sec:disc}) & incompatible with secure aggregation \\
+\bottomrule
+\end{tabular}
+\end{table*}
 
 \section{System}
-\input{parts/fig_arch.tex}
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize,>=latex,
+  box/.style={draw,rounded corners=2pt,align=center,inner sep=2.5pt,minimum height=0.9cm},
+  lab/.style={font=\tiny,align=center,inner sep=1pt}]
+\node[box,minimum width=1.6cm] (dev) at (-0.5,0) {IoT clients\\canary pairs\\(sealed folds)};
+\node[box,minimum width=2.3cm] (srv) at (3.1,0) {Server\\robust aggregation\\checkpoints, updates};
+\node[box,minimum width=1.6cm] (led) at (6.4,0) {Ledger\\hash chain, Merkle,\\consent, audits};
+\node[box,minimum width=1.6cm] (wit) at (6.4,-2.0) {Witnesses\\anchored heads,\\escrow shares};
+\node[box,minimum width=2.3cm] (rec) at (3.1,-2.0) {Recovery (ICR)\\subtract, blocks,\\fallback retrain};
+\node[box,minimum width=1.6cm] (ver) at (-0.5,-2.0) {Verifier\\e-process,\\certificate};
+\draw[->] (dev) -- node[lab,above]{committed\\updates} (srv);
+\draw[->] (srv) -- node[lab,above]{round\\records} (led);
+\draw[->] (led) -- node[lab,right]{signed head\\every $a$ records} (wit);
+\draw[->] (srv) -- node[lab,right]{revocation\\wave $\mathcal W$} (rec);
+\draw[->] ([yshift=2.5pt]rec.west) -- node[lab,above]{(1) $h(\theta)$} ([yshift=2.5pt]ver.east);
+\draw[->,dashed] ([yshift=-2.5pt]ver.east) -- node[lab,below]{(3) result} ([yshift=-2.5pt]rec.west);
+\draw[->] (dev) -- node[lab,left]{(2) open\\one fold} (ver);
+\draw[->] (wit.south west) to[bend left=14] node[lab,below]{(2') seeds of absent clients} (ver.south east);
+\end{tikzpicture}}
+\caption{Architecture. Training follows FORTRESS-FL and appends one ledger record per round; clients share their canary seeds with the witnesses. For a revocation wave, recovery commits each candidate model before the verifier opens a fresh sealed fold of the wave's canary pairs; absent clients' pairs are regenerated from the escrowed seeds. Commitments and outcomes of audits are ledger records. The released model carries a signed certificate bound to the ledger head.}\label{fig:arch}
+\end{figure}
 
 \subsection{Training, provenance and storage}
 Training follows \ours{} (Fig.~\ref{fig:arch}): each client commits to its clipped update, the server verifies openings, flags a Byzantine group by gated spectral clustering, aggregates the rest with reputation weights and updates reputations~\cite{blanchard2017}. Commitments are Pedersen commitments over the secp256k1 curve~\cite{pedersen1991,sec2} (128-bit security, 33-byte compressed points): $C=xG+rH$ with the message scalar $x=\mathrm{SHA\text{-}256}(\text{float32 update})\bmod n$ and $H$ derived by hashing the tag ``FORTRESS-FL Pedersen H v1'' to the curve by try-and-increment, so nobody knows $\log_G H$. After each round the ledger appends the round index, participants, the Merkle root over $\mathrm{SHA\text{-}256}(\text{client}\,\|\,\mathrm{SHA\text{-}256}(\text{update}))$, the weights, the flagged clients and the model hash, chained to its predecessor; the server stores the model and reputation checkpoint. Every $a$ records the operator signs the head with Ed25519~\cite{bernstein2012ed25519} and sends it to $\ell$ witnesses, so a re-linked rewrite before the last anchor disagrees with their copies.
@@ -89,7 +131,26 @@ For a fixed model and cohort with $|\Delta^s|\ge\epsilon$ for some declared scor
 \subsection{Incremental certified recovery}\label{sec:icr-method}
 Algorithm~\ref{alg:icr} subtracts the wave's stored contributions and recovers on the same model in blocks of growing length $B,2B,4B,\dots$, committing each candidate model in the ledger before opening the next fold, and stops at the first certificate that passes an accuracy guard. The guard compares validation accuracy with the pre-unlearning model, $\mathrm{acc}(\theta)\ge\mathrm{acc}_{\rm ref}-\tau$; if the revoked clients raised that accuracy, the guard can reject a correct model, and the fallback then retrains, so the guard costs rounds but never releases a wrong certificate. Targeted ICR recovers only with the top-$q$ retained clients ranked by the mean cosine similarity of their logged updates to the wave's, $e_c=\frac1{|\mathcal T_c|}\sum_{t\in\mathcal T_c}\cos(g_{c,t},\bar g_{\mathcal W,t})$, computed from the stored updates before subtraction.
 
-\input{parts/alg_icr.tex}
+\begin{algorithm}[t]
+\caption{Sealed incremental certified recovery}\label{alg:icr}
+\small
+\begin{algorithmic}[1]
+\Require model $\theta_T$, wave $\mathcal W$, sealed folds $\mathcal C_1,\dots,\mathcal C_{F-1}$ and pilot fold $\mathcal C_F$ of the wave's pairs, tolerance $\epsilon$, level $\alpha$, first block $B$, cap $R_{\max}$, accuracy margin $\tau$, retained clients $\mathcal A$ (all, or the top-$q$ by entanglement)
+\State commit $h(\theta_T)$; open pilot $\mathcal C_F$
+\If{the verifier does not flag $\theta_T$ on $\mathcal C_F$} \State \Return \textsc{Retrain}$(\mathcal A_{\rm all})$, \textsc{retrained} (unpowered) \EndIf
+\State $\theta\gets$ \textsc{Subtract}$(\theta_T,\mathcal W)$; $r\gets 0$
+\For{$k=1,\dots,F-1$}
+  \State append \texttt{audit\_commit}$(\mathcal W,k,h(\theta))$ to the ledger
+  \State open fold $\mathcal C_k$; $s\gets$ \textsc{Verify}$(\theta,\mathcal C_k,\epsilon,\alpha/(F-1))$; log result
+  \If{$s=$ \textsc{issued} \textbf{and} $\mathrm{acc}(\theta)\ge \mathrm{acc}_{\rm ref}-\tau$}
+     \State \Return $\theta$, \textsc{issued}
+  \EndIf
+  \If{$r\ge R_{\max}$} \textbf{break} \EndIf
+  \State $b\gets\min(B\,2^{k-1},R_{\max}-r)$; $\theta\gets$ \textsc{Recover}$(\theta,\mathcal A,b)$; $r\gets r+b$
+\EndFor
+\State \Return \textsc{Retrain}$(\mathcal A_{\rm all})$, \textsc{retrained} \Comment{fallback: exact, $\le R_{\max}+T$ rounds}
+\end{algorithmic}
+\end{algorithm}
 
 \begin{theorem}[adaptive validity of sealed ICR]\label{thm:sealed}
 Let $\mathcal F_{k-1}$ be everything the operator has seen before the $k$-th commitment, including the opened folds and earlier outcomes, and let $\theta_k$ be any $\mathcal F_{k-1}$-measurable model committed before fold $k$ is opened. With levels summing to at most $\alpha$: (i) the probability that ICR releases as \st{issued} a model with $|\Delta^s(\theta_k,\mathcal C_k)|\ge\epsilon$ is at most $\alpha$; (ii) if fold labels are uniform and hidden until opened, then for every $\eta>0$, $\Pr[\theta_k\ \st{issued}\wedge\Delta^s(\theta_k,\mathcal U_k)\ge\epsilon+\eta]\le\alpha_k+e^{-n_k\eta^2/2}$, where $\mathcal U_k$ is the union of the unopened folds and $n_k=|\mathcal C_k|$.
