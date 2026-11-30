@@ -1,0 +1,8 @@
+dataset,seed,method,status_canary,delta_upper_canary,alpha_level,status_real,delta_upper_real,ulira_mean_lr,ulira_frac_pos,ulira_leaky,acc,client_rounds,bytes,n_params,n_clients,wave_size,m,folds,reveal_mode,val_acc,utility_ok,gated,fallback
+cifar10,2,none,REVOKED,0.72,0.05,REVOKED,0.236,,,,0.5005,0,0,2193226,100,10,10,1,salted,0.462,1,0,0
+cifar10,2,retrain,ISSUED,0.08000000000000007,0.05,ISSUED,-0.17799999999999994,,,,0.4985,4495,78868555295,2193226,100,10,10,1,salted,0.456,1,1,0
+cifar10,2,retrain_early,ISSUED,0.0,0.05,ISSUED,0.09200000000000008,,,,0.485,2052,36004065732,2193226,100,10,10,1,salted,0.462,1,1,0
+cifar10,2,subtract,UNDETERMINED,-0.26,0.05,REVOKED,-0.28,,,,0.256,0,0,2193226,100,10,10,1,salted,0.248,0,0,0
+cifar10,2,icr,ISSUED,0.020000000000000018,0.0016666666666666668,ISSUED,0.13400000000000012,,,,0.496,897,15738619377,2193226,100,10,10,1,salted,0.454,1,1,0
+cifar10,2,federaser,ISSUED,0.236,0.05,ISSUED,0.1080000000000001,,,,0.4585,2235,39214954635,2193226,100,10,10,1,salted,0.468,1,1,0
+cifar10,2,fedrecovery,UNDETERMINED,-0.26,0.05,REVOKED,-0.29999999999999993,,,,0.256,0,0,2193226,100,10,10,1,salted,0.248,0,0,0
