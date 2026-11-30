@@ -317,12 +317,13 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="results/unlearning")
     ap.add_argument("--figs", default="figs")
     ap.add_argument("--only", default="")
+    ap.add_argument("--seeds", type=int, default=5)
     ap.add_argument("--dataset", default="har", choices=["har", "nbaiot"])
     a = ap.parse_args()
     DS = a.dataset
     if DS == "nbaiot":
         BASE["W"] = 15
-    seeds = list(range(2 if a.quick else 5))
+    seeds = list(range(2 if a.quick else a.seeds))
     want = lambda n: (not a.only) or n in a.only.split(",")
     t0 = time.time()
     if DS == "har":

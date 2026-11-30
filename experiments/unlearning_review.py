@@ -428,8 +428,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--only", default="")
+    ap.add_argument("--seeds", type=int, default=5)
     a = ap.parse_args()
-    seeds = list(range(2 if a.quick else 5))
+    seeds = list(range(2 if a.quick else a.seeds))
     want = lambda n: (not a.only) or n in a.only.split(",")
     t0 = time.time()
     for name, fn in [("rv1", rv1), ("rv2", rv2), ("rv3", rv3), ("rv4", rv4), ("rv5", rv5),
