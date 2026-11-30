@@ -44,9 +44,11 @@ Adaptations and approximations (read before interpreting results):
     printed at start. The salt is written to <out>_reveal.json only after all
     audits, so the reveal order is fixed by the commitment. With --reveal local,
     VOUCH draws the order from OS entropy and the reveal is not reproducible.
-  * CIFAR CNN size. The stated layers with fc256 on an 8x8 map give about 2.1M
-    parameters. An adaptive 2x2 pool before fc256 gives 227,146 parameters. The
-    exact count is written to n_params.
+  * CIFAR CNN size. --cnn large is the stated layers with fc256 on the 8x8 map
+    (about 2.2M parameters). --cnn small (default) puts an adaptive 2x2 pool
+    before fc256 and has 227,146 parameters. The exact count is written to n_params.
+  * Canary repeats. --canary-repeat R duplicates each in-twin canary R times in
+    the client's training set. The canary audit still uses each pair once.
   * Storage. Only the wave's float16 deltas, their aggregation weights, and a
     per-round scalar norm of the retained aggregate are kept. These are all that
     the operators read.
@@ -136,24 +138,29 @@ BYTES_OVERHEAD = 33  # commitment bytes per participation
 # Models
 # ----------------------------------------------------------------------------
 class CifarCNN(nn.Module):
-    """conv32-conv64-pool-conv128-pool-(adaptive 2x2)-fc256-fc10."""
+    """conv32-conv64-pool-conv128-pool-fc256-fc10, with a flatten of the 8x8x128 map
+    for size "large" (about 2.2M parameters), or an adaptive 2x2 average pool before
+    fc256 for size "small" (227,146 parameters, the default)."""
 
-    def __init__(self, n_classes: int = 10):
+    def __init__(self, n_classes: int = 10, size: str = "small"):
         super().__init__()
+        if size not in ("small", "large"):
+            raise ValueError(f"unknown CIFAR CNN size {size!r}")
         self.c1 = nn.Conv2d(3, 32, 3, padding=1)
         self.c2 = nn.Conv2d(32, 64, 3, padding=1)
         self.c3 = nn.Conv2d(64, 128, 3, padding=1)
         self.pool = nn.MaxPool2d(2)
-        self.adapt = nn.AdaptiveAvgPool2d(2)
-        self.f1 = nn.Linear(128 * 2 * 2, 256)
+        self.adapt = nn.AdaptiveAvgPool2d(2) if size == "small" else None
+        self.f1 = nn.Linear(128 * 2 * 2 if size == "small" else 128 * 8 * 8, 256)
         self.f2 = nn.Linear(256, n_classes)
 
     def forward(self, x):
         x = F.relu(self.c1(x))
         x = self.pool(F.relu(self.c2(x)))
         x = self.pool(F.relu(self.c3(x)))
-        x = self.adapt(x).flatten(1)
-        return self.f2(F.relu(self.f1(x)))
+        if self.adapt is not None:
+            x = self.adapt(x)
+        return self.f2(F.relu(self.f1(x.flatten(1))))
 
 
 class FemnistCNN(nn.Module):
@@ -172,9 +179,10 @@ class FemnistCNN(nn.Module):
         return self.f2(F.relu(self.f1(x.flatten(1))))
 
 
-def make_model(dataset: str) -> nn.Module:
+def make_model(dataset: str, cnn: str = "small") -> nn.Module:
+    """``cnn`` only affects CIFAR-10. FEMNIST always uses FemnistCNN for both values."""
     k = DATASETS[dataset]["n_classes"]
-    return CifarCNN(k) if dataset == "cifar10" else FemnistCNN(k)
+    return CifarCNN(k, cnn) if dataset == "cifar10" else FemnistCNN(k)
 
 
 # ----------------------------------------------------------------------------
@@ -492,8 +500,14 @@ def build_clients(H, seed: int) -> List[Dict]:
             gh_lab = np.where(flip, ya, yb).astype(np.int64)
             cl["cn"] = {"in_X": pool_X[in_img], "in_y": in_lab,
                         "gh_X": pool_X[gh_img], "gh_y": gh_lab}
-            X = np.concatenate([X, pool_X[in_img]])
-            y = np.concatenate([y, in_lab])
+            # --canary-repeat R: each in-twin enters the training set R times. The
+            # canary audit still uses cl["cn"] (one entry per pair), and ghosts are
+            # never added. Real records stay first, so X[:n_real] is still real.
+            # Record counts used for FedAvg weights, FedEraser weights and client
+            # cost are len(cl["y"]), so they include the repeats. This is a choice:
+            # a repeated canary carries as much weight as the records it duplicates.
+            X = np.concatenate([X] + [pool_X[in_img]] * a.canary_repeat)
+            y = np.concatenate([y] + [in_lab] * a.canary_repeat)
         cl["X"] = X
         cl["y"] = y.astype(np.int64)
         clients.append(cl)
@@ -537,7 +551,7 @@ class Harness:
         self.model: Optional[nn.Module] = None
         self.clients: List[Dict] = []
         self.reveal_salt = os.urandom(32)  # secret; committed by SHA-256 at start
-        self.P = sum(p.numel() for p in make_model(args.dataset).parameters())
+        self.P = sum(p.numel() for p in make_model(args.dataset, args.cnn).parameters())
 
         def T(x, dtype=torch.float32):
             return torch.as_tensor(np.ascontiguousarray(x), dtype=dtype, device=device)
@@ -548,7 +562,7 @@ class Harness:
     # -- parameters --------------------------------------------------------
     def init_theta(self, seed: int) -> torch.Tensor:
         torch.manual_seed(seed)
-        self.model = make_model(self.args.dataset).to(self.device)
+        self.model = make_model(self.args.dataset, self.args.cnn).to(self.device)
         return parameters_to_vector(self.model.parameters()).detach().clone()
 
     def load(self, theta: torch.Tensor) -> None:
@@ -1036,6 +1050,8 @@ def resolve_args(args):
         raise SystemExit("--folds must not exceed --m (pairs per client)")
     if args.shadows == 1:
         raise SystemExit("--shadows must be 0 or >= 2 (leave-one-out threshold needs two)")
+    if args.canary_repeat < 1:
+        raise SystemExit("--canary-repeat must be >= 1")
     return args
 
 
@@ -1049,6 +1065,16 @@ def parse_args(argv=None):
     p.add_argument("--data-dir", default="data")
     p.add_argument("--cifar-source", choices=["hf", "torchvision"], default="hf",
                    help="hf: parquet files of uoft-cs/cifar10 (falls back to torchvision on failure)")
+    p.add_argument("--cnn", choices=["small", "large"], default="small",
+                   help="CIFAR-10 model. small (default): conv32-conv64-pool-conv128-pool, "
+                        "adaptive 2x2 avg pool, fc256, fc10 (227,146 params). large: same conv "
+                        "stack with no adaptive pool, 8x8x128 map flattened into fc256, fc10 "
+                        "(about 2.2M params). FEMNIST uses its own CNN for both values.")
+    p.add_argument("--canary-repeat", type=int, default=1,
+                   help="R: each client's in-twin canaries are included R times in its local "
+                        "training set (duplicates). Ghosts are never trained on. Real-record "
+                        "twins are not repeated. Record counts for weights and cost include "
+                        "the repeats.")
     p.add_argument("--m", type=int, default=10, help="canary pairs per client")
     p.add_argument("--folds", type=int, default=1)
     p.add_argument("--real-twins", action="store_true")
@@ -1090,7 +1116,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"device={device} torch={torch.__version__} dataset={args.dataset} "
           f"smoke={args.smoke} seeds={args.seeds} rounds={args.rounds} "
           f"shadows={args.shadows} m={args.m} folds={args.folds} "
-          f"real_twins={args.real_twins} reveal={args.reveal}", flush=True)
+          f"real_twins={args.real_twins} reveal={args.reveal} cnn={args.cnn} "
+          f"canary_repeat={args.canary_repeat}", flush=True)
     t0 = time.time()
     if args.smoke:
         raw = smoke_raw(args)
