@@ -46,9 +46,9 @@ print("\n".join(lines[-6:]))
 PY
 while true; do
   sleep "$POLL"
-  out="$(colab exec -s "$SESSION" --timeout 120 -f "$STATUS" 2>&1)" || { echo "poll failed (will retry)"; continue; }
+  out="$(timeout 240 colab exec -s "$SESSION" --timeout 120 -f "$STATUS" 2>&1)" || { echo "poll failed (will retry)"; continue; }
   echo "---- $(date -u +%H:%M:%S)"; echo "$out" | cut -c1-200
-  colab download -s "$SESSION" "$CSV" "$OUT_DIR/deep_${DATASET}.csv" >/dev/null 2>&1 || true
+  timeout 300 colab download -s "$SESSION" "$CSV" "$OUT_DIR/deep_${DATASET}.csv" >/dev/null 2>&1 || true
   if echo "$out" | grep -q "^EXIT="; then break; fi
 done
 colab download -s "$SESSION" "$LOG" "$OUT_DIR/run_${DATASET}.log" >/dev/null 2>&1 || true
