@@ -187,7 +187,8 @@ def s1_job(args):
     chk = check_commit_before_reveal(g.ledger)
     rows.append(record(cx, base, "c_sealed_icr", s["theta"], s["status"], len(s["attempts"]),
                        rounds=s["rounds"], energy_j=s["cost"]["energy_j"], fallback=s["fallback"],
-                       commit_ok=chk["passed"], certified_status=s["certified_status"]))
+                       commit_ok=chk["passed"], certified_status=s["certified_status"],
+                       unpowered=s["unpowered"], audit_power=s["audit_power"]))
     d = incremental_certified_recovery(fl, tg, all_pairs(man), eps=cfg["eps"], alpha=0.05, block=5,
                                        max_rounds=MAX_ROUNDS, val=val, reveal_source="seeded",
                                        seed=seed, commit=False)

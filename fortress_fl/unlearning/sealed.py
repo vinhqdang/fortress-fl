@@ -98,11 +98,19 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
     ``max_rounds``. The loop stops at the first audit that is ISSUED with utility
     within ``max_drop``, when the audit folds run out, or when the round budget is spent.
 
-    Fallback: if the released model is not certified (no ISSUED audit, UNPOWERED, or
-    utility rejected), the server retrains from the initial model on the retained
-    clients. This is exact by lineage and carries no statistical certificate, so it is
-    reported as status ``RETRAINED``. Its cost is added, so the worst case is
-    ``max_rounds + T`` rounds.
+    Unpowered wave: with ``pilot=True``, if the pilot fold does not flag the
+    pre-unlearning model (``audit_power`` False), any certificate would be vacuous. The
+    procedure is then skipped entirely: no subtraction, no recovery and no audit. The
+    server goes straight to the exact retraining fallback, with ``unpowered=True``,
+    ``certified_status`` "UNPOWERED", no attempts and ``recovery_rounds`` 0, and the
+    decision is logged as a release note ``sealed_icr:unpowered_retrain``. Otherwise
+    ``unpowered`` is False.
+
+    Fallback: if the released model is not certified (no ISSUED audit, or utility
+    rejected) or the wave is unpowered, the server retrains from the initial model on the
+    retained clients. This is exact by lineage and carries no statistical certificate, so
+    it is reported as status ``RETRAINED``. Its cost is added, so the worst case is
+    ``max_rounds + T`` rounds, and ``rounds`` is the retraining cost alone when unpowered.
 
     Pilot reveals are logged in the ledger with the label ``PILOT_FOLD`` and do not
     count as audit repeats (see ``check_commit_before_reveal``).
@@ -122,41 +130,45 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
         pre = _reveal(f, fl.theta, fold_manifests(manifests, n_folds - 1), wave, PILOT_FOLD,
                       eps, alpha, seed, reveal_source)
         audit_power = pre.status == "REVOKED"
+    unpowered = bool(pilot and audit_power is False)
 
-    # Rank on the original stored updates: subtract removes the wave's entries.
-    active = select_entangled(fl, wave, q)
-    f.unlearn(req, "subtract")                       # no client cost
-    theta, reps = f.theta.copy(), dict(f.reputations)
     cost = {"bytes": 0.0, "flops": 0.0, "energy_j": 0.0, "rounds": 0}
-    attempts, folds_used, done, k = [], [], 0, 1
-    while True:
-        fold = k - 1
-        cert = _reveal(f, theta, fold_manifests(manifests, fold), wave, fold, eps,
-                       alpha / n_audit, seed, reveal_source)
-        folds_used.append(fold)
-        acc = accuracy(theta, val, f.model) if val is not None else None
-        ok = base_acc is None or acc >= base_acc - max_drop
-        attempts.append({"audit": k, "fold": fold, "rounds": done, "status": cert.status,
-                         "val_acc": acc, "utility_ok": ok, "delta_upper": cert.delta_upper})
-        if cert.status == "ISSUED" and ok:
-            break
-        if k >= n_audit:
-            break
-        blk = min(block * 2 ** (k - 1), max_rounds - done)
-        if blk <= 0:
-            break
-        theta, reps, c = f._run_rounds(theta, reps, T + done, blk, active, "recover",
-                                       f.seed + 1)
-        for key in cost:
-            cost[key] += c.get(key, 0)
-        done += blk
-        k += 1
-
-    last = attempts[-1]
-    cert_status = last["status"]
-    if audit_power is False and cert_status == "ISSUED":
-        cert_status = "UNPOWERED"
-    certified = cert_status == "ISSUED" and last["utility_ok"]
+    attempts, folds_used, done, active = [], [], 0, []
+    if unpowered:
+        # The pilot did not flag the pre-unlearning model, so a certificate would be vacuous:
+        # no subtraction, recovery or audit is run and the release is the exact retraining.
+        cert_status, certified, theta, reps = "UNPOWERED", False, None, None
+    else:
+        # Rank on the original stored updates: subtract removes the wave's entries.
+        active = select_entangled(fl, wave, q)
+        f.unlearn(req, "subtract")                   # no client cost
+        theta, reps = f.theta.copy(), dict(f.reputations)
+        k = 1
+        while True:
+            fold = k - 1
+            cert = _reveal(f, theta, fold_manifests(manifests, fold), wave, fold, eps,
+                           alpha / n_audit, seed, reveal_source)
+            folds_used.append(fold)
+            acc = accuracy(theta, val, f.model) if val is not None else None
+            ok = base_acc is None or acc >= base_acc - max_drop
+            attempts.append({"audit": k, "fold": fold, "rounds": done, "status": cert.status,
+                             "val_acc": acc, "utility_ok": ok, "delta_upper": cert.delta_upper})
+            if cert.status == "ISSUED" and ok:
+                break
+            if k >= n_audit:
+                break
+            blk = min(block * 2 ** (k - 1), max_rounds - done)
+            if blk <= 0:
+                break
+            theta, reps, c = f._run_rounds(theta, reps, T + done, blk, active, "recover",
+                                           f.seed + 1)
+            for key in cost:
+                cost[key] += c.get(key, 0)
+            done += blk
+            k += 1
+        last = attempts[-1]
+        cert_status = last["status"]
+        certified = cert_status == "ISSUED" and last["utility_ok"]
     part = participation_counts(f, T)
     if certified:
         status, fallback = "ISSUED", False
@@ -168,10 +180,13 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
         for key in cost:
             cost[key] += out["cost"].get(key, 0)
         theta, reps = out["theta"], out["reputations"]
+        if unpowered:
+            f.ledger.log_release(digest_array(theta), "sealed_icr:unpowered_retrain")
     f.round = T + done
     if commit:
         fl.__dict__.update(f.__dict__)
     return {"status": status, "certified_status": cert_status, "fallback": fallback,
+            "unpowered": unpowered,
             "theta": theta, "cost": cost, "rounds": cost["rounds"], "recovery_rounds": done,
             "attempts": attempts, "audit_power": audit_power, "targeted": q < 1.0,
             "model_hash": digest_array(theta), "n_recovery_clients": len(active),

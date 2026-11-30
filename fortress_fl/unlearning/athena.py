@@ -22,8 +22,11 @@ label differs from the target):
   reference's success rate on the same rows (``implant_rule='reference'``). Without a
   reference, the fallback is q_before_c > 0.5 (``implant_rule='threshold'``).
 
-The wave is 'deleted' by an intersection-union rule: deleted iff max_c p_c < alpha, so
-each client is tested at level alpha and no multiplicity correction is needed.
+The wave is 'deleted' by an intersection-union rule over the implanted clients only:
+deleted iff at least one client is implanted and max_c p_c < alpha, taken over the
+implanted clients c. A client whose trigger was never implanted has no power, and its
+p-value (1 when b + c = 0) would otherwise deflate the deletion decision. Each implanted
+client is tested at level alpha and no multiplicity correction is needed.
 
 The previous pooled one-sample test (counts summed over the wave, against an estimated
 q_before) is still returned under ``pooled`` for comparison.
@@ -115,8 +118,8 @@ def athena_verify(theta_after, theta_before, model, test: Dict, triggers: Dict[s
     """
     Verify the deletion of the wave whose triggers are ``triggers`` (client id ->
     trigger). For every client, the paired exact test (see the module docstring) runs on
-    the same trigger rows before and after unlearning. The wave is deleted iff the largest
-    per-client p-value is below alpha.
+    the same trigger rows before and after unlearning. The wave is deleted iff some client
+    is implanted and the largest p-value among the implanted clients is below alpha.
 
     ``reference_theta`` is a model that never saw the wave (e.g. a retrain). When given,
     a client counts as implanted if its q_before exceeds the reference success rate by at
@@ -125,8 +128,9 @@ def athena_verify(theta_after, theta_before, model, test: Dict, triggers: Dict[s
     Returns a dict with
       clients      client id -> {q_before, rate_after, p_value, implanted, b, c, n,
                                  ref_rate}
-      deleted      wave decision, max_p < alpha
-      max_p        largest per-client p-value (1.0 for an empty wave)
+      deleted      wave decision: n_implanted > 0 and max_p < alpha (False without an
+                   implanted client)
+      max_p        largest p-value over the implanted clients (NaN if none is implanted)
       n_implanted  number of clients whose trigger is implanted
       implant_rule 'reference' or 'threshold'
       pooled       the earlier pooled one-sample test, for comparison
@@ -150,11 +154,12 @@ def athena_verify(theta_after, theta_before, model, test: Dict, triggers: Dict[s
             implanted = bool(q > THRESHOLD_IMPLANT)
         per[cid] = {"q_before": q, "rate_after": rate, "p_value": p,
                     "implanted": implanted, "b": b, "c": c, "n": len(hb), "ref_rate": ref}
-    ps = [v["p_value"] for v in per.values()]
-    max_p = float(max(ps)) if ps else 1.0
+    imp_ps = [v["p_value"] for v in per.values() if v["implanted"]]
+    n_implanted = len(imp_ps)
+    max_p = float(max(imp_ps)) if imp_ps else float("nan")
     return {"clients": per,
-            "deleted": bool(ps) and max_p < alpha,
+            "deleted": bool(n_implanted > 0 and max_p < alpha),
             "max_p": max_p,
-            "n_implanted": int(sum(v["implanted"] for v in per.values())),
+            "n_implanted": n_implanted,
             "implant_rule": "reference" if reference_theta is not None else "threshold",
             "pooled": _pooled(kb, nb, ka, na, alpha)}

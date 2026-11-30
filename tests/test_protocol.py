@@ -99,6 +99,34 @@ def test_fold_manifests_partitions_pairs():
         assert parts[0][c]["sha256"] == man[c]["sha256"]          # other keys preserved
 
 
+def test_fold_assignment_is_balanced_seeded_and_regenerable():
+    clients, _, info = data.build_federation("synthetic", n_clients=4, n_per_client=8,
+                                             dim=10, seed=21)
+    D = info["dim"]
+    seeds = {c["id"]: (1 << 200) + 37 * i + 1 for i, c in enumerate(clients)}   # 256-bit scale
+    man = plant_canaries(clients, 13, D, seeds=seeds, n_folds=4)
+    for c in clients:
+        cid = c["id"]
+        labels = [p["fold"] for p in man[cid]["pairs"]]
+        sizes = np.bincount(labels, minlength=4)
+        assert sizes.max() - sizes.min() <= 1 and sizes.sum() == 13      # balanced
+        again = regenerate_manifest(seeds[cid], 13, D, 1.0, n_folds=4)
+        assert [p["fold"] for p in again["pairs"]] == labels               # reproducible
+        assert again["fold_sha256"] == man[cid]["fold_sha256"]
+    # a different seed gives a different labelling for at least one client
+    other = {c["id"]: seeds[c["id"]] + 1 for c in clients}
+    man2 = plant_canaries(clients, 13, D, seeds=other, n_folds=4)
+    assert any([p["fold"] for p in man2[c]["pairs"]] != [p["fold"] for p in man[c]["pairs"]]
+               for c in man)
+    # the labelling is not the plain i % n_folds pattern for every client
+    assert any([p["fold"] for p in man[c]["pairs"]] != [i % 4 for i in range(13)] for c in man)
+    # n_folds = 1 keeps every pair in fold 0
+    one = plant_canaries(clients, 5, D, seeds=seeds, n_folds=1)
+    assert all(p["fold"] == 0 for c in one for p in one[c]["pairs"])
+    assert regenerate_manifest(seeds[clients[0]["id"]], 5, D, 1.0)["fold_sha256"] == \
+        one[clients[0]["id"]]["fold_sha256"]
+
+
 def test_sealed_icr_passes_commit_before_reveal():
     clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
                                                 dim=64, seed=13)
@@ -114,6 +142,31 @@ def test_sealed_icr_passes_commit_before_reveal():
     chk = check_commit_before_reveal(g.ledger)
     assert chk["passed"] and chk["violations"] == []
     assert g.ledger.verify_chain()
+
+
+def test_unpowered_pilot_skips_recovery_and_retrains():
+    clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
+                                                dim=64, seed=23)
+    T = 8
+    man = plant_canaries(clients, 6, info["dim"], seed=23, n_folds=4)     # 3 audit folds + pilot
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=23, security_param=256)
+    fl.train(T)
+    tg = [c["id"] for c in clients[:5]]
+    g = copy.deepcopy(fl)
+    r = sealed_icr(g, tg, man, n_folds=4, eps=0.3, block=2, max_rounds=4, seed=0, commit=True)
+    assert r["audit_power"] is False                                   # the pilot misses the wave
+    assert r["unpowered"] is True and r["fallback"] is True and r["status"] == "RETRAINED"
+    assert r["certified_status"] == "UNPOWERED" and r["attempts"] == []
+    assert r["folds_used"] == [] and r["recovery_rounds"] == 0
+    assert r["rounds"] == r["cost"]["rounds"] == T                    # retraining cost only
+    ref = copy.deepcopy(fl).unlearn(UnlearnRequest("client", client=tg[0], clients=tg),
+                                    "retrain")["theta"]
+    assert np.allclose(r["theta"], ref)
+    audits = [rec for rec in g.ledger.records if rec["event"] == "audit_commit"]
+    assert all(rec["fold"] == "pilot" for rec in audits)              # no audit fold was revealed
+    assert any(rec["event"] == "release" and "unpowered" in str(rec.get("note", ""))
+               for rec in g.ledger.records)
+    assert check_commit_before_reveal(g.ledger)["passed"] and g.ledger.verify_chain()
 
 
 def test_pilot_repeats_are_not_audit_repeats():
@@ -142,7 +195,7 @@ def test_growing_blocks_are_capped_and_fallback_retrains():
     g = copy.deepcopy(fl)
     eps_impossible = 0.01                                        # no audit can be ISSUED
     r = sealed_icr(g, tg, man, n_folds=5, eps=eps_impossible, block=5, max_rounds=max_rounds,
-                   seed=0, commit=True)
+                   seed=0, commit=True, pilot=False)             # all 5 folds are audit folds
     assert [a["rounds"] for a in r["attempts"]] == [0, 5, 15, 30]   # 5, 10, then truncated to 15
     assert r["recovery_rounds"] <= max_rounds
     assert r["fallback"] is True and r["status"] == "RETRAINED"

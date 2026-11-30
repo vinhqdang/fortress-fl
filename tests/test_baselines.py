@@ -14,6 +14,7 @@ from fortress_fl.unlearning import (UnlearnableFL, UnlearnRequest, LinearModel, 
                                     fedrecover, sifu_lite, lbfgs_hvp, plant_triggers,
                                     trigger_success, athena_verify)
 from fortress_fl.unlearning.recovery import random_subset
+from fortress_fl.unlearning.athena import _trigger_hits
 
 
 def small_system(n=8, d=24, seed=0, T=10, n_per=20, **kw):
@@ -187,14 +188,19 @@ def test_athena_detects_deletion_of_a_trigger_wave():
     wave_tr = {c: trig[c] for c in wave}
     none = athena_verify(fl.theta, fl.theta, model, test, wave_tr)
     assert set(none) == {"clients", "deleted", "max_p", "n_implanted", "implant_rule", "pooled"}
-    assert none["deleted"] is False and none["max_p"] == 1.0
+    assert none["deleted"] is False
+    if none["n_implanted"] == 0:
+        assert np.isnan(none["max_p"])
+    else:
+        assert none["max_p"] == 1.0                                  # b = c = 0 gives p = 1
     assert set(none["pooled"]) == {"q_before", "rate_after", "p_value", "deleted"}
     assert all(v["p_value"] == 1.0 for v in none["clients"].values())   # b = c = 0
     out = athena_verify(keep.theta, fl.theta, model, test, wave_tr)
     assert isinstance(out["deleted"], bool) and 0.0 <= out["max_p"] <= 1.0
     print("athena", {k: v for k, v in out.items() if k != "clients"})
     assert set(out["clients"]) == set(wave)
-    assert out["max_p"] == max(v["p_value"] for v in out["clients"].values())
+    imp = [v["p_value"] for v in out["clients"].values() if v["implanted"]]
+    assert out["max_p"] == max(imp)
     assert out["deleted"] == (out["max_p"] < 0.05)
     assert all(v["q_before"] > 0.5 and v["rate_after"] < v["q_before"]
                for v in out["clients"].values())
@@ -231,8 +237,47 @@ def test_athena_paired_p_value_is_exact_mcnemar_and_reference_rule():
     # a reference that has the same triggers as the 'before' model implants nothing
     same = athena_verify(keep.theta, fl.theta, model, test, wave_tr, reference_theta=fl.theta)
     assert same["n_implanted"] == 0 and same["implant_rule"] == "reference"
-    # the deletion decision itself depends only on the after-model and the p-values
-    assert same["deleted"] == (same["max_p"] < 0.05)
+    # no implanted client: no deletion claim and no p-value
+    assert same["deleted"] is False and np.isnan(same["max_p"])
+
+
+def _dead_trigger(theta, model, X, y, pos, val):
+    """A trigger the model never follows (the target is the class it never predicts)."""
+    for target in (0.0, 1.0):
+        tr = {"pos": pos, "val": val, "target": target, "idx": None}
+        hits = _trigger_hits(theta, model, X, y, tr)
+        if len(hits) and not hits.any():
+            return tr
+    raise AssertionError("no dead trigger for this model")
+
+
+def test_athena_non_implanted_clients_do_not_enter_the_decision():
+    dim = 64
+    clients, test, info = data.build_federation("synthetic", n_clients=8, n_per_client=60,
+                                                dim=dim, seed=5)
+    dim = info["dim"]
+    ids = [c["id"] for c in clients]
+    trig = plant_triggers(clients, frac=0.3, n_trigger=10, value=3.0, seed=5)
+    wave = ids[:4]
+    model = LinearModel(dim)
+    fl = UnlearnableFL(clients, dim, model=model, participation=1.0, seed=5,
+                       security_param=256, lr=1.0)
+    fl.train(40)
+    keep = UnlearnableFL(clients[4:], dim, model=model, participation=1.0, seed=5,
+                         security_param=256, lr=1.0)
+    keep.train(40)
+    base = athena_verify(keep.theta, fl.theta, model, test, {c: trig[c] for c in wave})
+    assert base["deleted"] is True
+    dead = _dead_trigger(fl.theta, model, test["X"], test["y"], np.arange(5), np.full(5, 3.0))
+    out = athena_verify(keep.theta, fl.theta, model, test,
+                        dict({c: trig[c] for c in wave}, dead=dead))
+    assert out["clients"]["dead"]["implanted"] is False
+    assert out["clients"]["dead"]["p_value"] == 1.0          # would force max_p to 1 if counted
+    assert out["n_implanted"] == len(wave)
+    assert out["max_p"] == base["max_p"] and out["deleted"] is True
+    # a wave of only non-implanted clients is never deleted
+    only = athena_verify(keep.theta, fl.theta, model, test, {"dead": dead})
+    assert only["n_implanted"] == 0 and only["deleted"] is False and np.isnan(only["max_p"])
 
 
 def test_lbfgs_hvp_skips_negative_curvature_pairs():
