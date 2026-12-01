@@ -39,30 +39,20 @@ def fmt(x, nd=3):
     return "--" if pd.isna(x) or x == "" else f"{float(x):.{nd}f}"
 
 
-def main():
-    d = load("deep_cifar10")
-    if d is None:
-        raise SystemExit("no deep result files")
+def table(d, label, name, lines):
     ref = d[d.method == "retrain"].set_index("seed").client_rounds
-    lines = [r"\section{Deep model: per-seed results}\label{sec:deepsupp}",
-             r"Table~\ref{tab:sdeep} lists every CIFAR-10 seed and method. Status: I issued, "
-             r"U undetermined, R revoked, Rt fallback to exact retraining. $\Delta^{+}$ is the "
-             r"upper end of the audit's confidence sequence for the advantage $2p-1$ (negative "
-             r"values mean the ghosts are fitted better than the in-twins, i.e.\ over-forgetting). "
-             r"U-LiRA columns are the mean log-likelihood ratio of the wave's real records and the "
-             r"leave-one-out flag; `--' where the shadow stage did not run. Rounds are client rounds "
-             r"relative to exact retraining of the same seed. Validation accuracy is on 500 held-out "
-             r"test-split images; the guard requires at least the original's minus 0.03.",
-             r"\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}",
-             r"\caption{CIFAR-10 per-seed results (written by \texttt{paper/make\_supp\_deep.py} "
-             r"from \texttt{results/deep/}).}\label{tab:sdeep}",
-             r"\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule",
-             r"Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & "
-             r"Test acc. & Val. acc. & Guard & Rounds \\\midrule"]
+    lines += [r"\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}",
+              rf"\caption{{{name} per-seed results (written by \texttt{{paper/make\_supp\_deep.py}} "
+              rf"from \texttt{{results/deep/}}).}}\label{{{label}}}",
+              r"\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule",
+              r"Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & "
+              r"Test acc. & Val. acc. & Guard & Rounds \\\midrule"]
     keep = [m for m in NAMES if m in set(d.method)]
     for s in sorted(d.seed.unique()):
         ds = d[d.seed == s].set_index("method")
         for m in keep:
+            if m not in ds.index:
+                continue
             r = ds.loc[m]
             lr = fmt(r.ulira_mean_lr, 2) if r.ulira_run else "--"
             leaky = (str(int(r.ulira_leaky)) if r.ulira_run and not pd.isna(r.ulira_leaky) else "--")
@@ -74,6 +64,25 @@ def main():
         if s != d.seed.max():
             lines.append(r"\midrule")
     lines += [r"\bottomrule\end{tabular}\end{table*}"]
+
+
+def main():
+    d = load("deep_cifar10")
+    if d is None:
+        raise SystemExit("no deep result files")
+    f = load("deep_femnist")
+    lines = [r"\section{Deep model: per-seed results}\label{sec:deepsupp}",
+             r"Table~\ref{tab:sdeep} lists every CIFAR-10 seed and method"
+             + (r", and Table~\ref{tab:sfemnist} every FEMNIST seed and method" if f is not None else "")
+             + r". Status: I issued, "
+             r"U undetermined, R revoked, Rt fallback to exact retraining. $\Delta^{+}$ is the "
+             r"upper end of the audit's confidence sequence for the advantage $2p-1$ (negative "
+             r"values mean the ghosts are fitted better than the in-twins, i.e.\ over-forgetting). "
+             r"U-LiRA columns are the mean log-likelihood ratio of the wave's real records and the "
+             r"leave-one-out flag; `--' where the shadow stage did not run. Rounds are client rounds "
+             r"relative to exact retraining of the same seed. Validation accuracy is on 500 held-out "
+             r"images; the guard requires at least the original's minus 0.03."]
+    table(d, "tab:sdeep", "CIFAR-10", lines)
     sh = d[d.method.str.startswith("out_shadow")]
     if len(sh):
         n_leaky = int(sh.ulira_leaky.sum())
@@ -83,9 +92,16 @@ def main():
             f"{int((sh.status_canary == 'ISSUED').sum())} of them; U-LiRA flagged {n_leaky}, "
             r"at most one per seed by construction, since with four out-shadows the "
             r"95th-percentile leave-one-out threshold lies below the largest score.")
-    with open(OUT, "w") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"wrote {OUT}: {len(d)} rows, seeds {sorted(d.seed.unique())}")
+    if f is not None:
+        lines.append("")
+        lines.append(r"FEMNIST uses 200 writers with 100 records each, the small CNN "
+                     r"(1.63M parameters) and the same protocol; only the target stage ran, "
+                     r"so there are no U-LiRA columns. Exact duplicate images (179) were removed "
+                     r"before the split.")
+        table(f, "tab:sfemnist", "FEMNIST", lines)
+    with open(OUT, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"wrote {OUT}: cifar {len(d)} rows" + (f", femnist {len(f)} rows" if f is not None else ""))
 
 
 if __name__ == "__main__":
