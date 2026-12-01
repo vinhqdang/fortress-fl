@@ -94,10 +94,7 @@ def main():
             r"95th-percentile leave-one-out threshold lies below the largest score.")
     if f is not None:
         lines.append("")
-        lines.append(r"FEMNIST uses 200 writers with 100 records each, the small CNN "
-                     r"(1.63M parameters) and the same protocol; only the target stage ran, "
-                     r"so there are no U-LiRA columns. Exact duplicate images (179) were removed "
-                     r"before the split.")
+        lines.append(r"FEMNIST: only the target stage ran, so there are no U-LiRA columns.")
         table(f, "tab:sfemnist", "FEMNIST", lines)
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")

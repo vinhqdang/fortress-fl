@@ -1,5 +1,5 @@
 \section{Deep model: per-seed results}\label{sec:deepsupp}
-Table~\ref{tab:sdeep} lists every CIFAR-10 seed and method. Status: I issued, U undetermined, R revoked, Rt fallback to exact retraining. $\Delta^{+}$ is the upper end of the audit's confidence sequence for the advantage $2p-1$ (negative values mean the ghosts are fitted better than the in-twins, i.e.\ over-forgetting). U-LiRA columns are the mean log-likelihood ratio of the wave's real records and the leave-one-out flag; `--' where the shadow stage did not run. Rounds are client rounds relative to exact retraining of the same seed. Validation accuracy is on 500 held-out images; the guard requires at least the original's minus 0.03.
+Table~\ref{tab:sdeep} lists every CIFAR-10 seed and method, and Table~\ref{tab:sfemnist} every FEMNIST seed and method. Status: I issued, U undetermined, R revoked, Rt fallback to exact retraining. $\Delta^{+}$ is the upper end of the audit's confidence sequence for the advantage $2p-1$ (negative values mean the ghosts are fitted better than the in-twins, i.e.\ over-forgetting). U-LiRA columns are the mean log-likelihood ratio of the wave's real records and the leave-one-out flag; `--' where the shadow stage did not run. Rounds are client rounds relative to exact retraining of the same seed. Validation accuracy is on 500 held-out images; the guard requires at least the original's minus 0.03.
 \begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
 \caption{CIFAR-10 per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:sdeep}
 \begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
@@ -29,3 +29,25 @@ Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky 
 2 & FedEraser-style & I & 0.24 & I & 0.11 & -3.46 & 0 & 0.459 & 0.468 & 1 & 0.50 \\
 \bottomrule\end{tabular}\end{table*}
 The out-shadow models (trained without the wave, 12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, at most one per seed by construction, since with four out-shadows the 95th-percentile leave-one-out threshold lies below the largest score.
+
+FEMNIST: only the target stage ran, so there are no U-LiRA columns.
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{FEMNIST per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:sfemnist}
+\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
+Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
+0 & None (original) & U & 0.28 & I & 0.06 & -- & -- & 0.767 & 0.762 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.10 & I & 0.09 & -- & -- & 0.768 & 0.764 & 1 & 1.00 \\
+0 & Early-stopped retrain & I & 0.16 & I & 0.07 & -- & -- & 0.754 & 0.752 & 1 & 0.85 \\
+0 & ICR (unsealed) & I & -0.12 & I & 0.20 & -- & -- & 0.774 & 0.770 & 1 & 0.15 \\
+0 & Subtract & R & -0.24 & I & 0.02 & -- & -- & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.24 & I & 0.06 & -- & -- & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedEraser-style & I & 0.18 & I & 0.23 & -- & -- & 0.475 & 0.492 & 0 & 0.50 \\
+\midrule
+1 & None (original) & U & 0.28 & I & 0.20 & -- & -- & 0.780 & 0.788 & 1 & 0.00 \\
+1 & Exact retrain & I & 0.20 & I & 0.20 & -- & -- & 0.773 & 0.788 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.15 & U & 0.20 & -- & -- & 0.768 & 0.790 & 1 & 0.95 \\
+1 & ICR (unsealed) & I & 0.02 & I & 0.20 & -- & -- & 0.770 & 0.794 & 1 & 0.05 \\
+1 & Subtract & U & -0.26 & I & 0.20 & -- & -- & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedRecovery-style & U & -0.24 & I & 0.20 & -- & -- & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.00 & I & 0.21 & -- & -- & 0.382 & 0.414 & 0 & 0.50 \\
+\bottomrule\end{tabular}\end{table*}
