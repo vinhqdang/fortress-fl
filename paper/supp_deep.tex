@@ -49,5 +49,13 @@ Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky 
 1 & Subtract & U & -0.26 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
 1 & FedRecovery-style & U & -0.24 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
 1 & FedEraser-style & I & 0.00 & I & 0.21 & -1.78 & 0 & 0.382 & 0.414 & 0 & 0.50 \\
+\midrule
+2 & None (original) & R & 0.30 & U & 0.32 & 0.09 & 0 & 0.769 & 0.778 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.20 & U & 0.26 & -0.17 & 0 & 0.770 & 0.782 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.22 & U & 0.20 & -0.22 & 0 & 0.759 & 0.770 & 1 & 0.90 \\
+2 & ICR (unsealed) & I & 0.08 & U & 0.24 & -0.16 & 0 & 0.774 & 0.784 & 1 & 0.15 \\
+2 & Subtract & R & -0.22 & I & 0.18 & -1.80 & 0 & 0.608 & 0.602 & 0 & 0.00 \\
+2 & FedRecovery-style & R & -0.22 & I & 0.19 & -1.81 & 0 & 0.607 & 0.602 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.00 & I & 0.17 & -1.64 & 0 & 0.498 & 0.514 & 0 & 0.50 \\
 \bottomrule\end{tabular}\end{table*}
-FEMNIST out-shadow models (8 over 2 seeds): the canary audit certified 8 of them; U-LiRA flagged 2, again by construction. In every seed the original model's mean likelihood ratio is below that of every out-shadow model, so U-LiRA, like the audits, finds no leakage of the wave.
+FEMNIST out-shadow models (12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, again by construction. In every seed the original model's mean likelihood ratio is below that of every out-shadow model, so U-LiRA finds no leakage of the wave's real records.

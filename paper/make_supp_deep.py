@@ -104,7 +104,7 @@ def main():
                 f"audit certified {int((fs.status_canary == 'ISSUED').sum())} of them; U-LiRA flagged "
                 f"{int(fs.ulira_leaky.sum())}, again by construction. "
                 + (r"In every seed the original model's mean likelihood ratio is below that of every "
-                   r"out-shadow model, so U-LiRA, like the audits, finds no leakage of the wave."
+                   r"out-shadow model, so U-LiRA finds no leakage of the wave's real records."
                    if below else ""))
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")
