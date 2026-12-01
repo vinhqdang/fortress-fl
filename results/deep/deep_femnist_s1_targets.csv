@@ -1,8 +1,0 @@
-dataset,seed,method,status_canary,delta_upper_canary,alpha_level,status_real,delta_upper_real,ulira_mean_lr,ulira_frac_pos,ulira_leaky,acc,client_rounds,bytes,n_params,n_clients,wave_size,m,folds,reveal_mode,val_acc,utility_ok,gated,fallback
-femnist,1,none,UNDETERMINED,0.28,0.05,ISSUED,0.19999999999999996,,,,0.77975,0,0,1632574,200,10,10,1,salted,0.788,1,0,0
-femnist,1,retrain,ISSUED,0.19999999999999996,0.05,ISSUED,0.19999999999999996,,,,0.77325,9681,126439910625,1632574,200,10,10,1,salted,0.788,1,1,0
-femnist,1,retrain_early,ISSUED,0.15000000000000013,0.05,UNDETERMINED,0.19999999999999996,,,,0.7685,9207,120249174375,1632574,200,10,10,1,salted,0.79,1,1,0
-femnist,1,subtract,UNDETERMINED,-0.26,0.05,ISSUED,0.19999999999999996,,,,0.645,0,0,1632574,200,10,10,1,salted,0.664,0,0,0
-femnist,1,icr,ISSUED,0.020000000000000018,0.008333333333333333,ISSUED,0.19999999999999996,,,,0.77025,492,6425827500,1632574,200,10,10,1,salted,0.794,1,1,0
-femnist,1,federaser,ISSUED,0.0,0.05,ISSUED,0.20599999999999996,,,,0.38175,4835,63148121875,1632574,200,10,10,1,salted,0.414,0,0,0
-femnist,1,fedrecovery,UNDETERMINED,-0.24,0.05,ISSUED,0.19999999999999996,,,,0.64475,0,0,1632574,200,10,10,1,salted,0.664,0,0,0

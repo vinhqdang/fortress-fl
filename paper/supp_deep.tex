@@ -30,24 +30,24 @@ Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky 
 \bottomrule\end{tabular}\end{table*}
 The out-shadow models (trained without the wave, 12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, at most one per seed by construction, since with four out-shadows the 95th-percentile leave-one-out threshold lies below the largest score.
 
-FEMNIST: only the target stage ran, so there are no U-LiRA columns.
 \begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
 \caption{FEMNIST per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:sfemnist}
 \begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
 Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
-0 & None (original) & U & 0.28 & I & 0.06 & -- & -- & 0.767 & 0.762 & 1 & 0.00 \\
-0 & Exact retrain & I & 0.10 & I & 0.09 & -- & -- & 0.768 & 0.764 & 1 & 1.00 \\
-0 & Early-stopped retrain & I & 0.16 & I & 0.07 & -- & -- & 0.754 & 0.752 & 1 & 0.85 \\
-0 & ICR (unsealed) & I & -0.12 & I & 0.20 & -- & -- & 0.774 & 0.770 & 1 & 0.15 \\
-0 & Subtract & R & -0.24 & I & 0.02 & -- & -- & 0.680 & 0.704 & 0 & 0.00 \\
-0 & FedRecovery-style & R & -0.24 & I & 0.06 & -- & -- & 0.680 & 0.704 & 0 & 0.00 \\
-0 & FedEraser-style & I & 0.18 & I & 0.23 & -- & -- & 0.475 & 0.492 & 0 & 0.50 \\
+0 & None (original) & U & 0.28 & I & 0.06 & 0.12 & 0 & 0.767 & 0.762 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.10 & I & 0.09 & -0.08 & 0 & 0.768 & 0.764 & 1 & 1.00 \\
+0 & Early-stopped retrain & I & 0.16 & I & 0.07 & -0.18 & 0 & 0.754 & 0.752 & 1 & 0.85 \\
+0 & ICR (unsealed) & I & -0.12 & I & 0.20 & -0.11 & 0 & 0.774 & 0.770 & 1 & 0.15 \\
+0 & Subtract & R & -0.24 & I & 0.02 & -0.74 & 0 & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.24 & I & 0.06 & -0.74 & 0 & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedEraser-style & I & 0.18 & I & 0.23 & -1.24 & 0 & 0.475 & 0.492 & 0 & 0.50 \\
 \midrule
-1 & None (original) & U & 0.28 & I & 0.20 & -- & -- & 0.780 & 0.788 & 1 & 0.00 \\
-1 & Exact retrain & I & 0.20 & I & 0.20 & -- & -- & 0.773 & 0.788 & 1 & 1.00 \\
-1 & Early-stopped retrain & I & 0.15 & U & 0.20 & -- & -- & 0.768 & 0.790 & 1 & 0.95 \\
-1 & ICR (unsealed) & I & 0.02 & I & 0.20 & -- & -- & 0.770 & 0.794 & 1 & 0.05 \\
-1 & Subtract & U & -0.26 & I & 0.20 & -- & -- & 0.645 & 0.664 & 0 & 0.00 \\
-1 & FedRecovery-style & U & -0.24 & I & 0.20 & -- & -- & 0.645 & 0.664 & 0 & 0.00 \\
-1 & FedEraser-style & I & 0.00 & I & 0.21 & -- & -- & 0.382 & 0.414 & 0 & 0.50 \\
+1 & None (original) & U & 0.28 & I & 0.20 & 0.19 & 0 & 0.780 & 0.788 & 1 & 0.00 \\
+1 & Exact retrain & I & 0.20 & I & 0.20 & -0.02 & 0 & 0.773 & 0.788 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.15 & U & 0.20 & -0.05 & 0 & 0.768 & 0.790 & 1 & 0.95 \\
+1 & ICR (unsealed) & I & 0.02 & I & 0.20 & -0.20 & 0 & 0.770 & 0.794 & 1 & 0.05 \\
+1 & Subtract & U & -0.26 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedRecovery-style & U & -0.24 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.00 & I & 0.21 & -1.78 & 0 & 0.382 & 0.414 & 0 & 0.50 \\
 \bottomrule\end{tabular}\end{table*}
+FEMNIST out-shadow models (8 over 2 seeds): the canary audit certified 8 of them; U-LiRA flagged 2, again by construction. In every seed the original model's mean likelihood ratio is below that of every out-shadow model, so U-LiRA, like the audits, finds no leakage of the wave.

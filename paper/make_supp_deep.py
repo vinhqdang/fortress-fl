@@ -94,8 +94,18 @@ def main():
             r"95th-percentile leave-one-out threshold lies below the largest score.")
     if f is not None:
         lines.append("")
-        lines.append(r"FEMNIST: only the target stage ran, so there are no U-LiRA columns.")
         table(f, "tab:sfemnist", "FEMNIST", lines)
+        fs = f[f.method.str.startswith("out_shadow")]
+        if len(fs):
+            o = f[f.method == "none"].set_index("seed").ulira_mean_lr
+            below = all((o[s] < fs[fs.seed == s].ulira_mean_lr).all() for s in o.index)
+            lines.append(
+                f"FEMNIST out-shadow models ({len(fs)} over {fs.seed.nunique()} seeds): the canary "
+                f"audit certified {int((fs.status_canary == 'ISSUED').sum())} of them; U-LiRA flagged "
+                f"{int(fs.ulira_leaky.sum())}, again by construction. "
+                + (r"In every seed the original model's mean likelihood ratio is below that of every "
+                   r"out-shadow model, so U-LiRA, like the audits, finds no leakage of the wave."
+                   if below else ""))
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"wrote {OUT}: cifar {len(d)} rows" + (f", femnist {len(f)} rows" if f is not None else ""))
