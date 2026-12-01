@@ -148,12 +148,13 @@ Run from the repository root. The CPU commands take several hours in total; the 
 \item \texttt{python experiments/unlearning\_r2.py \allowbreak --seeds 20} (sealed audits, partial waves, escrow)
 \item \texttt{python experiments/unlearning\_baselines.py \allowbreak --seeds 20} (baselines and Athena-style)
 \item \texttt{COLAB\_AUTH=adc \allowbreak SEEDS='0 1 2' \allowbreak STAGE\_PLAN='targets|shadows:0 1|shadows:2 3' \allowbreak DEEP\_ARGS="--dataset cifar10 \allowbreak --real-twins \allowbreak --cnn large \allowbreak --local-epochs 5 \allowbreak --p 0.5 \allowbreak --rounds 100 \allowbreak --shadows 4 \allowbreak --r-max 50 \allowbreak --amp" \allowbreak bash experiments/deep/run\_colab\_detached.sh} (CIFAR-10, one GPU session per stage)
-\item \texttt{python experiments/deep/combine\_ulira.py \allowbreak --dir <out> \allowbreak --prefix deep\_cifar10 \allowbreak --seeds 0 1} (U-LiRA columns)
+\item \texttt{python experiments/deep/combine\_ulira.py \allowbreak --dir <out> \allowbreak --prefix deep\_cifar10 \allowbreak --seeds 0 1 2} (U-LiRA columns)
+\item \texttt{COLAB\_AUTH=adc \allowbreak SEEDS='0 1' \allowbreak STAGE\_PLAN='targets' \allowbreak DEEP\_ARGS="--dataset femnist \allowbreak --real-twins \allowbreak --local-epochs 5 \allowbreak --p 0.5 \allowbreak --rounds 100 \allowbreak --shadows 4 \allowbreak --r-max 50 \allowbreak --amp" \allowbreak bash experiments/deep/run\_colab\_detached.sh} (FEMNIST, target stage)
 \item \texttt{python paper/make\_supp\_deep.py} (writes \texttt{paper/supp\_deep.tex} from \texttt{results/deep/})
 \item \texttt{python paper/make\_supp\_tables.py} (writes \texttt{paper/supp\_tables.tex})
 \item \texttt{python -m pytest tests}
 \end{itemize}}
-The deep-model stages write per-seed files (\texttt{deep\_cifar10\_s<seed>\_targets} and \texttt{\_shadows\_<ids>}); the combined files are in \texttt{results/deep/}. Code: \url{https://github.com/vinhqdang/fortress-fl}.
+The deep-model stages write per-seed files (\texttt{deep\_<dataset>\_s<seed>\_targets} and \texttt{\_shadows\_<ids>}); the combined files are in \texttt{results/deep/}. Code: \url{https://github.com/vinhqdang/fortress-fl}.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
