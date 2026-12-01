@@ -164,6 +164,9 @@ PY
   copy_pairs "${LIVE[@]}" "${FINAL[@]}"
   rm -f "$STATUS"
   colab stop -s "$S" >/dev/null 2>&1 || true
+  # Pass on the script's own exit code: a finished session is not a finished run.
+  local xc; xc=$(echo "$out" | grep -o "^EXIT=[0-9]*" | tail -1 | cut -d= -f2)
+  [ "${xc:-0}" = 0 ] || return 3
   return 0
 }
 
@@ -178,6 +181,7 @@ if [ -n "$STAGE_PLAN" ]; then
       case "$rc" in
         0) summary="$summary seed $s $slug: done;" ;;
         2) summary="$summary seed $s $slug: session lost;" ;;
+        3) summary="$summary seed $s $slug: script failed;" ;;
         *) summary="$summary seed $s $slug: setup failed;" ;;
       esac
       echo "seed $s $slug finished with status $rc"
@@ -195,6 +199,7 @@ else
     case "$rc" in
       0) summary="$summary seed $s: done;" ;;
       2) summary="$summary seed $s: session lost;" ;;
+      3) summary="$summary seed $s: script failed;" ;;
       *) summary="$summary seed $s: setup failed;" ;;
     esac
     echo "seed $s finished with status $rc"

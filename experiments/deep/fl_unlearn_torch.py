@@ -378,10 +378,27 @@ def load_femnist(a) -> Dict:
                     break
         if len(chosen) < a.n_clients:
             raise RuntimeError(f"only {len(chosen)} writers with >=20 examples")
+        # FEMNIST holds byte-identical images, within and across writers. Keep the
+        # first copy of each, so no ghost twin or canary can equal a trained image.
+        seen: set = set()
+
+        def _dedup(X, y):
+            keep = []
+            for i, x in enumerate(X):
+                k = hashlib.blake2b(np.ascontiguousarray(x).tobytes(), digest_size=16).digest()
+                if k not in seen:
+                    seen.add(k)
+                    keep.append(i)
+            return X[keep], y[keep]
+
         writers = []
+        n_dup = 0
         for w in chosen:
             X = np.asarray(ex[w]["pixels"][()], np.float32).reshape(-1, 1, 28, 28)
             y = np.asarray(ex[w]["label"][()], np.int64)
+            n0 = len(y)
+            X, y = _dedup(X, y)
+            n_dup += n0 - len(y)
             writers.append((X, y))
         # Canary pool: examples from writers that are not in the federation.
         chosen_set = set(chosen)
@@ -394,6 +411,9 @@ def load_femnist(a) -> Dict:
                 continue
             X = np.asarray(ex[w]["pixels"][()], np.float32).reshape(-1, 1, 28, 28)
             y = np.asarray(ex[w]["label"][()], np.int64)
+            n0 = len(y)
+            X, y = _dedup(X, y)
+            n_dup += n0 - len(y)
             pool_X.append(X)
             pool_y.append(y)
             n_pool += len(y)
@@ -403,6 +423,7 @@ def load_femnist(a) -> Dict:
         else:
             pool_X = np.zeros((0, 1, 28, 28), np.float32)
             pool_y = np.zeros(0, np.int64)
+        print(f"femnist: dropped {n_dup} duplicate images", flush=True)
 
     tX, tY = [], []
     with h5py.File(test_h5, "r") as fte:
