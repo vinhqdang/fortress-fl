@@ -20,12 +20,12 @@ Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky 
 1 & FedRecovery-style & U & -0.22 & I & 0.11 & -62.97 & 0 & 0.190 & 0.176 & 0 & 0.00 \\
 1 & FedEraser-style & I & 0.17 & I & 0.21 & -3.16 & 0 & 0.453 & 0.456 & 0 & 0.50 \\
 \midrule
-2 & None (original) & R & 0.72 & R & 0.24 & -- & -- & 0.500 & 0.462 & 1 & 0.00 \\
-2 & Exact retrain & I & 0.08 & I & -0.18 & -- & -- & 0.498 & 0.456 & 1 & 1.00 \\
-2 & Early-stopped retrain & I & 0.00 & I & 0.09 & -- & -- & 0.485 & 0.462 & 1 & 0.46 \\
-2 & ICR (unsealed) & I & 0.02 & I & 0.13 & -- & -- & 0.496 & 0.454 & 1 & 0.20 \\
-2 & Subtract & U & -0.26 & R & -0.28 & -- & -- & 0.256 & 0.248 & 0 & 0.00 \\
-2 & FedRecovery-style & U & -0.26 & R & -0.30 & -- & -- & 0.256 & 0.248 & 0 & 0.00 \\
-2 & FedEraser-style & I & 0.24 & I & 0.11 & -- & -- & 0.459 & 0.468 & 1 & 0.50 \\
+2 & None (original) & R & 0.72 & R & 0.24 & 2.81 & 1 & 0.500 & 0.462 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.08 & I & -0.18 & -3.71 & 0 & 0.498 & 0.456 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.00 & I & 0.09 & -3.09 & 0 & 0.485 & 0.462 & 1 & 0.46 \\
+2 & ICR (unsealed) & I & 0.02 & I & 0.13 & -4.68 & 0 & 0.496 & 0.454 & 1 & 0.20 \\
+2 & Subtract & U & -0.26 & R & -0.28 & -62.83 & 0 & 0.256 & 0.248 & 0 & 0.00 \\
+2 & FedRecovery-style & U & -0.26 & R & -0.30 & -62.83 & 0 & 0.256 & 0.248 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.24 & I & 0.11 & -3.46 & 0 & 0.459 & 0.468 & 1 & 0.50 \\
 \bottomrule\end{tabular}\end{table*}
-The out-shadow models (trained without the wave, 8 over 2 seeds): the canary audit certified 8 of them; U-LiRA flagged 2, at most one per seed by construction, since with four out-shadows the 95th-percentile leave-one-out threshold lies below the largest score.
+The out-shadow models (trained without the wave, 12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, at most one per seed by construction, since with four out-shadows the 95th-percentile leave-one-out threshold lies below the largest score.
