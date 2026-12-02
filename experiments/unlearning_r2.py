@@ -6,11 +6,10 @@ Experiments on sealed audits, partial waves and seed escrow.
 s1_sealed   six arms on the same wave (m=12 pairs per client where the data allows):
             (a) unsealed adaptive scrubbing attack, one fold, 3 audits;
             (b) sealed adaptive scrubbing attack, 3 audit folds + pilot, 3 audits;
-            (c) honest sealed recovery (sealed_icr, guard-gated reveal) with 3 audit folds
-                + pilot. The pilot takes PILOT_FRAC of each client's pairs (at least one)
-                and the audit folds share the rest evenly. A fold is opened only for a
-                candidate that passes the validation guard; gated_skips counts the
-                candidates that did not;
+            (c) honest sealed recovery (sealed_icr) with 3 audit folds + pilot. With --v2
+                the pilot takes 1/8 of each client's pairs (at least one), the audit folds
+                share the rest evenly, and a fold is opened only for a candidate that
+                passes the validation guard (gated_skips counts those that did not);
             (d) honest unsealed recovery (incremental_certified_recovery, all pairs);
             (e) sealed adaptive scrubbing attack on real-record twins (secret random folds);
             (f) unsealed adaptive scrubbing attack on real-record twins.
@@ -61,8 +60,10 @@ RT_PAIR_FRAC = {"synthetic": 1.0, "har": 0.6, "nbaiot": 0.6}   # 2*pairs/records
 M_PAIRS = (6, 12, 24, 48)
 N_AUDITS = 3                        # audit folds per sealed run; one extra pilot fold
 N_FOLDS_SEALED = N_AUDITS + 1
-PILOT_FRAC = 1 / 8                  # pilot share of each client's pairs, at least one pair
-GATE_REVEAL = True                  # sealed_icr opens a fold only if the candidate passes the guard
+# Sealed-fold variant. The default (v1) uses equal folds and audits every candidate; --v2
+# gives the pilot 1/8 of each client's pairs (at least one) and opens a fold only for a
+# candidate that passes the accuracy guard, and writes s1_sealed_v2.csv.
+V2_PILOT_FRAC = 1 / 8
 MAX_ROUNDS = 30
 KEPT = (0, 1, 2, 5)
 N_WITNESSES, THRESHOLD = 3, 2
@@ -141,7 +142,7 @@ def wave_context(cfg, seed, twins: bool):
         cfg = dict(cfg, canary="real", pair_frac=RT_PAIR_FRAC[cfg["ds"]])
     fl, clients, test, man, tg, _, model = ur.build(cfg, seed)
     if twins:
-        man = assign_real_twin_folds(man, N_FOLDS_SEALED, seed, pilot_frac=PILOT_FRAC)
+        man = assign_real_twin_folds(man, N_FOLDS_SEALED, seed, pilot_frac=cfg.get("pilot_frac"))
         RX, Ry = real_records_twins(clients, tg, man)
     else:
         RX, Ry = real_records(clients, tg)
@@ -180,7 +181,7 @@ def attack_row(arm, cx, cfg, seed, sealed: bool, base):
 
 def s1_job(args):
     cfg, seed = args
-    cfg = dict(cfg, n_folds=N_FOLDS_SEALED, pilot_frac=PILOT_FRAC)   # 3 audit folds + pilot
+    cfg = dict(cfg, n_folds=N_FOLDS_SEALED)                          # 3 audit folds + pilot
     base = dict(seed=seed, ds=cfg["ds"], model=cfg["model"], m=cfg["m"])
     cx = wave_context(cfg, seed, twins=False)
     fl, tg, val = cx["fl"], cx["tg"], cx["val"]
@@ -190,7 +191,7 @@ def s1_job(args):
     g = copy.deepcopy(fl)
     s = sealed_icr(g, tg, man, N_FOLDS_SEALED, eps=cfg["eps"], alpha=0.05, val=val,
                    max_rounds=MAX_ROUNDS, seed=seed, commit=True, pilot=True,
-                   gate_reveal=GATE_REVEAL)
+                   gate_reveal=cfg.get("gate_reveal", False))
     chk = check_commit_before_reveal(g.ledger)
     rows.append(record(cx, base, "c_sealed_icr", s["theta"], s["status"], len(s["attempts"]),
                        rounds=s["rounds"], energy_j=s["cost"]["energy_j"], fallback=s["fallback"],
@@ -209,9 +210,11 @@ def s1_job(args):
     return rows
 
 
-def s1(seeds, settings, out):
-    jobs = [(cfg_for(ds, m, m=M_S1), s) for ds, m in settings if data_ready(ds) for s in seeds]
-    return save(sum(pmap(s1_job, jobs), []), out, "s1_sealed")
+def s1(seeds, settings, out, v2=False):
+    kw = dict(pilot_frac=V2_PILOT_FRAC, gate_reveal=True) if v2 else {}
+    jobs = [(dict(cfg_for(ds, m, m=M_S1), **kw), s) for ds, m in settings if data_ready(ds)
+            for s in seeds]
+    return save(sum(pmap(s1_job, jobs), []), out, "s1_sealed_v2" if v2 else "s1_sealed")
 
 
 # ---------------------------------------------------------------------------
@@ -292,9 +295,9 @@ def s3(seeds, settings, out):
 
 
 # ---------------------------------------------------------------------------
-def summarize(out):
+def summarize(out, v2=False):
     pd.set_option("display.width", 250, "display.max_columns", 40)
-    p = os.path.join(out, "s1_sealed.csv")
+    p = os.path.join(out, "s1_sealed_v2.csv" if v2 else "s1_sealed.csv")
     if os.path.exists(p):
         df = pd.read_csv(p)
         print(f"\n== s1_sealed ({df.seed.nunique()} seeds)")
@@ -338,6 +341,8 @@ if __name__ == "__main__":
     ap.add_argument("--only", default="")
     ap.add_argument("--datasets", default="", help="comma list of datasets to run, e.g. har")
     ap.add_argument("--out", default=OUT)
+    ap.add_argument("--v2", action="store_true",
+                    help="s1 with a 1/8 pilot and guard-gated reveal, written to s1_sealed_v2.csv")
     a = ap.parse_args()
     seeds = list(range(2 if a.quick else a.seeds))
 
@@ -350,7 +355,7 @@ if __name__ == "__main__":
     want = lambda n: (not a.only) or n in a.only.split(",")
     t0 = time.time()
     if want("s1"):
-        s1(seeds, pick(S1_SETTINGS), a.out)
+        s1(seeds, pick(S1_SETTINGS), a.out, a.v2)
         print(f"s1 done at {time.time() - t0:.0f}s", flush=True)
     if want("s2"):
         s2(seeds, pick(S2_SETTINGS), a.out)
@@ -358,5 +363,5 @@ if __name__ == "__main__":
     if want("s3"):
         s3(seeds, pick(S3_SETTINGS), a.out)
         print(f"s3 done at {time.time() - t0:.0f}s", flush=True)
-    summarize(a.out)
+    summarize(a.out, a.v2)
     print(f"\ndone in {time.time() - t0:.0f}s")

@@ -118,6 +118,40 @@ def main():
                      r"retraining if no audit is issued with the accuracy guard passed. The other methods "
                      r"of the same runs are listed for comparison (target stage only, no U-LiRA).")
         table(g, "tab:ssealed", "CIFAR-10 with sealed ICR ($m=36$)", lines)
+    v2 = load("deep_cifar10sealedv2")
+    UN = os.path.join(HERE, "..", "results", "unlearning")
+    if g is not None and v2 is not None and os.path.exists(os.path.join(UN, "s1_sealed_v2.csv")):
+        rows = []
+        for tag, fn in (("v1", "s1_sealed.csv"), ("v2", "s1_sealed_v2.csv")):
+            c = pd.read_csv(os.path.join(UN, fn))
+            for ds, lab_ in (("synthetic", "Synthetic linear"), ("har", "HAR MLP"), ("nbaiot", "N-BaIoT MLP")):
+                h = c[(c.ds == ds) & (c.arm == "c_sealed_icr")]
+                at = c[(c.ds == ds) & (c.arm == "b_sealed_attack")]
+                iss = at.status == "ISSUED"
+                rows.append(f"{lab_} & {tag} & {int((h.status == 'ISSUED').sum())}/{len(h)} & "
+                            f"{int(h.fallback.astype(str).str.lower().isin(['true', '1']).sum())} & "
+                            f"{h.rounds.mean():.1f} & {int(iss.sum())} & "
+                            f"{int((iss & (at.loss_ratio <= 1)).sum())} \\\\")
+        for tag, d_ in (("v1", g), ("v2", v2)):
+            h = d_[d_.method == "icr_sealed"]
+            ref = d_[d_.method == "retrain"].set_index("seed").client_rounds
+            rel = (h.set_index("seed").client_rounds / ref).mean()
+            rows.append(f"CIFAR-10 CNN & {tag} & {int((h.status_canary == 'ISSUED').sum())}/{len(h)} & "
+                        f"{int(h.fallback.sum())} & {rel:.2f}$^{{\\ast}}$ & -- & -- \\\\")
+        lines += ["", r"\textbf{Pilot share and gated reveal.} The main results use equal folds "
+                  r"(v1). Variant v2 gives the pilot $1/8$ of each client's pairs (at least one), "
+                  r"splits the rest evenly over the three audit folds, and opens a fold only for a "
+                  r"candidate that already passes the accuracy guard, so failing candidates spend no "
+                  r"fold. Table~\ref{tab:sv2} compares them on the same seeds: v2 does not certify "
+                  r"more waves, and the smaller pilot loses power on N-BaIoT.",
+                  r"\begin{table}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}",
+                  r"\caption{Sealed variants: honest sealed ICR (certified, fallbacks, mean recovery "
+                  r"rounds; $^{\ast}$client rounds relative to retraining) and the sealed scrubbing "
+                  r"attack (certified, false). 20 seeds for the small models, 3 for CIFAR-10.}"
+                  r"\label{tab:sv2}",
+                  r"\begin{tabular}{@{}llccccc@{}}\toprule",
+                  r"Setting & Var. & Certified & Fallback & Rounds & Scrub cert. & False \\\midrule"]
+        lines += rows + [r"\bottomrule\end{tabular}\end{table}"]
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"wrote {OUT}: cifar {len(d)} rows" + (f", femnist {len(f)} rows" if f is not None else ""))
