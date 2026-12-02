@@ -71,6 +71,15 @@ Adaptations and approximations (read before interpreting results):
     the retrain row for this seed). Its client rounds are charged to icr, its
     status is RETRAINED, and fallback=1. Validation data is used for the guard,
     never the test split.
+  * icr_sealed (--sealed-folds F >= 2, method icr_sealed). The same recovery loop
+    with fold-wise sealed audits. Each client's canary pairs get a balanced fold
+    labelling from a seeded permutation, and fold F-1 is the pilot. The pilot audits
+    the pre-unlearning model at level alpha. If it is not REVOKED the wave is UNPOWERED:
+    no subtraction, recovery or audit is run, and the exact retrained model is released
+    with status_canary UNPOWERED and fallback=1. Otherwise audit k reveals fold k-1 only,
+    at level alpha/(F-1). Recovery blocks grow as --sealed-block * 2**(k-1) rounds, capped
+    by --sealed-r-max in total. A block is released under the same rule as icr, and if no
+    audit passes the retrained model is released as in icr.
   * Gate. gated = 1 iff status_canary == ISSUED and utility_ok, applied the same
     way to every method. utility_ok = val_acc >= original val_acc - max_drop.
   * Determinism. CPU runs are bit-reproducible with the settings below. On GPU,
@@ -888,6 +897,71 @@ def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict],
                                    "attempts": attempts, "fallback": 1}
 
 
+def sealed_fold_labels(PS: Optional[Dict], F: int, seed: int) -> Optional[np.ndarray]:
+    """One fold label in range(F) per pair of PS, in PS's pair order. Each client's
+    pairs get a balanced labelling drawn from a seeded permutation."""
+    if PS is None:
+        return None
+    labels = np.zeros(PS["n"], dtype=int)
+    for c in np.unique(PS["client"]):
+        idx = np.nonzero(PS["client"] == c)[0]
+        rng = np.random.default_rng([seed, 104729, int(c)])
+        lab_c = rng.permutation(np.arange(len(idx)) % F)
+        labels[idx] = lab_c[PS["pidx"][idx]]
+    return labels
+
+
+def icr_sealed(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict],
+               ref_val: float, fallback: Dict):
+    """icr with fold-wise sealed audits. Fold F-1 is a pilot that checks the power of
+    the pre-unlearning model. If it is not REVOKED the wave is UNPOWERED and the exact
+    retrained model is released without recovery. Otherwise audit k reveals fold k-1 at
+    level alpha/(F-1), and recovery blocks grow as sealed_block * 2**(k-1) rounds, capped
+    by sealed_r_max in total. The release rule and the fallback are those of icr."""
+    a = H.args
+    F = a.sealed_folds
+    n_audit = F - 1
+    labels = sealed_fold_labels(PS_c, F, seed)
+    pre = audit_pairs(H, theta_T, PS_c, a.alpha, seed, "icr_sealed|pilot",
+                      None if labels is None else labels == F - 1)
+    powered = pre["status"] == "REVOKED"
+    if not powered:
+        last = {"status": "UNPOWERED", "delta_upper": float("nan"), "level": a.alpha}
+        info = {"client_rounds": fallback["cr"], "rounds": 0, "attempts": [], "fallback": 1,
+                "unpowered": 1, "pilot_delta_upper": pre["delta_upper"]}
+        return fallback["theta"], last, info
+    theta = subtract(H, theta_T, rec, W)
+    active = [c for c in range(len(H.clients)) if c not in W]
+    k, done, cr = 1, 0, 0
+    attempts = []
+    while True:
+        lvl = a.alpha / n_audit
+        last = audit_pairs(H, theta, PS_c, lvl, seed, f"icr_sealed|canary|{k}", labels == k - 1)
+        val = H.val_acc(theta)
+        ok = val >= ref_val - a.max_drop
+        attempts.append({"k": k, "rounds": done, "status": last["status"],
+                         "delta_upper": last["delta_upper"], "level": lvl,
+                         "val_acc": val, "utility_ok": ok})
+        if last["status"] == "ISSUED" and ok:
+            return theta, last, {"client_rounds": cr, "rounds": done, "attempts": attempts,
+                                 "fallback": 0, "unpowered": 0,
+                                 "pilot_delta_upper": pre["delta_upper"]}
+        if k >= n_audit:
+            break
+        blk = min(a.sealed_block * 2 ** (k - 1), a.sealed_r_max - done)
+        if blk <= 0:
+            break
+        for j in range(blk):
+            theta, parts = H.run_round(theta, seed, T + done + j, active)
+            cr += len(parts)
+        done += blk
+        k += 1
+    fb = {"status": "RETRAINED", "delta_upper": float("nan"), "level": last["level"]}
+    return fallback["theta"], fb, {"client_rounds": cr + fallback["cr"], "rounds": done,
+                                   "attempts": attempts, "fallback": 1, "unpowered": 0,
+                                   "pilot_delta_upper": pre["delta_upper"]}
+
+
 # ----------------------------------------------------------------------------
 # U-LiRA style client-level membership test
 # ----------------------------------------------------------------------------
@@ -999,7 +1073,8 @@ def record_hash(wave: Sequence[int], XR: torch.Tensor, yR: torch.Tensor) -> str:
     return h.hexdigest()
 
 
-_CONFIG_EXCLUDE = {"out", "device", "seeds", "stage", "shadow_ids", "data_dir", "reveal"}
+_CONFIG_EXCLUDE = {"out", "device", "seeds", "stage", "shadow_ids", "data_dir", "reveal",
+                   "sealed_folds", "sealed_block", "sealed_r_max"}
 
 
 def config_hash(args) -> str:
@@ -1127,6 +1202,19 @@ def run_targets(H: Harness, st: SimpleNamespace, rows: List[Dict], csv_path: str
         print(f"[seed {seed}] icr audit k={at['k']} rounds={at['rounds']} status={at['status']} "
               f"dU={at['delta_upper']:.4f} level={at['level']:.4g} val={at['val_acc']:.4f} "
               f"utility_ok={at['utility_ok']}", flush=True)
+
+    if a.sealed_folds >= 2:
+        th, last, info = icr_sealed(H, theta_T, rec, W, seed, T, st.PS_c, val_T, retrain_out)
+        emit({"method": "icr_sealed", "theta": th, "cr": info["client_rounds"], "canary": last,
+              "fallback": info["fallback"]}, val_T)
+        print(f"[seed {seed}] icr_sealed: {info['rounds']} recovery rounds, "
+              f"{len(info['attempts'])} audits, final {last['status']} at level "
+              f"{last['level']:.4g}, fallback={info['fallback']}, unpowered={info['unpowered']}, "
+              f"pilot dU={info['pilot_delta_upper']:.4f}", flush=True)
+        for at in info["attempts"]:
+            print(f"[seed {seed}] icr_sealed audit k={at['k']} rounds={at['rounds']} "
+                  f"status={at['status']} dU={at['delta_upper']:.4f} level={at['level']:.4g} "
+                  f"val={at['val_acc']:.4f} utility_ok={at['utility_ok']}", flush=True)
 
     th, c = federaser(H, seed, rec, W)
     emit({"method": "federaser", "theta": th, "cr": c["client_rounds"], "canary": None}, val_T)
@@ -1264,6 +1352,10 @@ def resolve_args(args):
         raise SystemExit("--folds must be >= 1")
     if args.folds > max(args.m, 1):
         raise SystemExit("--folds must not exceed --m (pairs per client)")
+    if args.sealed_folds != 0 and not 2 <= args.sealed_folds <= args.m:
+        raise SystemExit("--sealed-folds must be 0 (off) or between 2 and --m (pairs per client)")
+    if args.sealed_r_max is None:
+        args.sealed_r_max = args.r_max
     if args.shadows == 1:
         raise SystemExit("--shadows must be 0 or >= 2 (leave-one-out threshold needs two)")
     if args.canary_repeat < 1:
@@ -1302,6 +1394,13 @@ def parse_args(argv=None):
                         "the repeats.")
     p.add_argument("--m", type=int, default=10, help="canary pairs per client")
     p.add_argument("--folds", type=int, default=1)
+    p.add_argument("--sealed-folds", type=int, default=0,
+                   help="icr_sealed: total folds F including one pilot fold. 0 disables the "
+                        "method; otherwise 2 <= F <= --m")
+    p.add_argument("--sealed-block", type=int, default=10,
+                   help="icr_sealed: first recovery block in rounds, doubled after each audit")
+    p.add_argument("--sealed-r-max", type=int, default=None,
+                   help="icr_sealed: total recovery rounds (default: --r-max)")
     p.add_argument("--real-twins", action="store_true")
     p.add_argument("--real-frac", type=float, default=0.2)
     p.add_argument("--rounds", type=int, default=100)
