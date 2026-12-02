@@ -27,7 +27,7 @@ random & \textbf{Pooled} & 180 & 1.7 [0.3, 4.8] & 90.0 & 85.6 [79.6, 90.3] \\
 % ---- cost
 \begin{table*}[!htbp]
 \centering
-\caption{Cost per setting and policy (20 seeds): client energy per run in J with the Wi-Fi profile, $e_{\rm flop}{=}0.6$~nJ and $e_{\rm bit}{=}30$~nJ, including the canary reveal (mean $\pm$ s.d.); client rounds; waves certified; worst single device in J as recorded (1~nJ/FLOP, 100~nJ/bit, without the reveal). Certified: ISSUED out of the runs of each policy.}\label{tab:s_cost}
+\caption{Cost per setting and policy (20 seeds): client energy per run in J with the Wi-Fi profile, $e_{\rm flop}{=}0.6$~nJ and $e_{\rm bit}{=}30$~nJ, including the canary reveal (mean $\pm$ s.d.); client rounds; waves certified; worst single device in J as recorded (1~nJ/FLOP, 100~nJ/bit, without the reveal; a wave with no recovery round counts as zero). Certified: ISSUED out of the runs of each policy.}\label{tab:s_cost}
 \footnotesize
 \setlength{\tabcolsep}{3pt}
 \begin{adjustbox}{max width=\textwidth,center}
@@ -44,27 +44,27 @@ Synthetic linear & ICR $q{=}0.25$ & 0.51 $\pm$ 0.29 & 22.0 & 16/20 & 0.114 \\
 HAR linear & Retrain (60) & 0.89 $\pm$ 0.02 & 60.0 & 16/20 & 0.157 \\
 HAR linear & Early-stopped retrain & 0.21 $\pm$ 0.24 & 10.5 & 17/20 & 0.032 \\
 HAR linear & Verify-then-escalate & 0.35 $\pm$ 0.47 & 20.8 & 17/20 & -- \\
-HAR linear & ICR & 0.22 $\pm$ 0.27 & 11.2 & 18/20 & 0.092 \\
-HAR linear & ICR $q{=}0.5$ & 0.15 $\pm$ 0.17 & 12.8 & 16/20 & 0.102 \\
-HAR linear & ICR $q{=}0.25$ & 0.11 $\pm$ 0.09 & 10.8 & 17/20 & 0.101 \\
+HAR linear & ICR & 0.22 $\pm$ 0.27 & 11.2 & 18/20 & 0.032 \\
+HAR linear & ICR $q{=}0.5$ & 0.15 $\pm$ 0.17 & 12.8 & 16/20 & 0.036 \\
+HAR linear & ICR $q{=}0.25$ & 0.11 $\pm$ 0.09 & 10.8 & 17/20 & 0.035 \\
 HAR mlp & Retrain (60) & 27.13 $\pm$ 0.68 & 60.0 & 17/20 & 5.086 \\
 HAR mlp & Early-stopped retrain & 3.56 $\pm$ 5.59 & 7.8 & 16/20 & 0.826 \\
 HAR mlp & Verify-then-escalate & 5.10 $\pm$ 11.72 & 11.2 & 18/20 & -- \\
-HAR mlp & ICR & 3.58 $\pm$ 8.37 & 7.8 & 18/20 & 2.868 \\
-HAR mlp & ICR $q{=}0.5$ & 1.68 $\pm$ 4.05 & 7.2 & 18/20 & 2.531 \\
-HAR mlp & ICR $q{=}0.25$ & 1.45 $\pm$ 2.87 & 10.8 & 17/20 & 4.580 \\
+HAR mlp & ICR & 3.58 $\pm$ 8.37 & 7.8 & 18/20 & 0.717 \\
+HAR mlp & ICR $q{=}0.5$ & 1.68 $\pm$ 4.05 & 7.2 & 18/20 & 0.633 \\
+HAR mlp & ICR $q{=}0.25$ & 1.45 $\pm$ 2.87 & 10.8 & 17/20 & 1.145 \\
 N-BaIoT linear & Retrain (60) & 0.28 $\pm$ 0.00 & 60.0 & 18/20 & 0.034 \\
 N-BaIoT linear & Early-stopped retrain & 0.12 $\pm$ 0.06 & 22.0 & 19/20 & 0.014 \\
 N-BaIoT linear & Verify-then-escalate & 0.13 $\pm$ 0.14 & 24.5 & 4/20 & -- \\
-N-BaIoT linear & ICR & 0.09 $\pm$ 0.09 & 16.0 & 5/20 & 0.011 \\
+N-BaIoT linear & ICR & 0.09 $\pm$ 0.09 & 16.0 & 5/20 & 0.010 \\
 N-BaIoT linear & ICR $q{=}0.5$ & 0.04 $\pm$ 0.01 & 7.0 & 5/20 & 0.005 \\
-N-BaIoT linear & ICR $q{=}0.25$ & 0.03 $\pm$ 0.00 & 6.2 & 5/20 & 0.005 \\
+N-BaIoT linear & ICR $q{=}0.25$ & 0.03 $\pm$ 0.00 & 6.2 & 5/20 & 0.004 \\
 N-BaIoT mlp & Retrain (60) & 8.52 $\pm$ 0.16 & 60.0 & 16/20 & 1.085 \\
 N-BaIoT mlp & Early-stopped retrain & 1.47 $\pm$ 1.25 & 10.2 & 18/20 & 0.228 \\
 N-BaIoT mlp & Verify-then-escalate & 1.91 $\pm$ 3.64 & 13.2 & 17/20 & -- \\
-N-BaIoT mlp & ICR & 1.42 $\pm$ 2.55 & 9.8 & 18/20 & 0.305 \\
-N-BaIoT mlp & ICR $q{=}0.5$ & 0.66 $\pm$ 1.23 & 9.2 & 17/20 & 0.282 \\
-N-BaIoT mlp & ICR $q{=}0.25$ & 0.30 $\pm$ 0.51 & 7.5 & 18/20 & 0.227 \\
+N-BaIoT mlp & ICR & 1.42 $\pm$ 2.55 & 9.8 & 18/20 & 0.198 \\
+N-BaIoT mlp & ICR $q{=}0.5$ & 0.66 $\pm$ 1.23 & 9.2 & 17/20 & 0.183 \\
+N-BaIoT mlp & ICR $q{=}0.25$ & 0.30 $\pm$ 0.51 & 7.5 & 18/20 & 0.148 \\
 \bottomrule
 \end{tabular}
 \end{adjustbox}

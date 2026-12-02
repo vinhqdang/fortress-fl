@@ -114,13 +114,14 @@ for (ds, mo), g0 in d.groupby(["ds", "model"], sort=False):
     for pk, pl in POL:
         g = g0[g0.policy == pk]
         e = g.j_wifi
-        wd = "--" if g.worst_dev_mj.isna().all() else f"{g.worst_dev_mj.mean() / 1e3:.3f}"
+        # A wave that needed no recovery round has no worst device: count it as zero.
+        wd = "--" if g.worst_dev_mj.isna().all() else f"{g.worst_dev_mj.fillna(0).mean() / 1e3:.3f}"
         rows.append([lab(ds, mo), pl, f"{e.mean():.2f} $\\pm$ {e.std():.2f}", f"{g.rounds.mean():.1f}",
                      f"{int((g.status == 'ISSUED').sum())}/{len(g)}", wd])
 tab("Cost per setting and policy (20 seeds): client energy per run in J with the Wi-Fi profile, "
     "$e_{\\rm flop}{=}0.6$~nJ and $e_{\\rm bit}{=}30$~nJ, including the canary reveal (mean $\\pm$ s.d.); "
     "client rounds; waves certified; worst single device in J as recorded (1~nJ/FLOP, 100~nJ/bit, "
-    "without the reveal). Certified: ISSUED out of the runs of each policy.",
+    "without the reveal; a wave with no recovery round counts as zero). Certified: ISSUED out of the runs of each policy.",
     "tab:s_cost", ["Setting", "Policy", "Energy J (Wi-Fi)", "Rounds", "Certified", "Worst device J"], rows,
     "@{}llcrcr@{}", star=True)
 
