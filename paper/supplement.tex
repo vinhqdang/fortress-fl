@@ -151,6 +151,7 @@ Run from the repository root. The CPU commands take several hours in total; the 
 \item \texttt{python experiments/deep/combine\_ulira.py \allowbreak --dir <out> \allowbreak --prefix deep\_cifar10 \allowbreak --seeds 0 1 2} (U-LiRA columns)
 \item \texttt{COLAB\_AUTH=adc \allowbreak SEEDS='0 1 2' \allowbreak STAGE\_PLAN='targets|shadows:0 1|shadows:2 3' \allowbreak DEEP\_ARGS="--dataset femnist \allowbreak --real-twins \allowbreak --local-epochs 5 \allowbreak --p 0.5 \allowbreak --rounds 100 \allowbreak --shadows 4 \allowbreak --r-max 50 \allowbreak --amp" \allowbreak bash experiments/deep/run\_colab\_detached.sh} (FEMNIST), then \texttt{combine\_ulira.py} with \texttt{--prefix deep\_femnist \allowbreak --seeds 0 1 2}
 \item the CIFAR-10 command above with \texttt{SEEDS='0 1 2' \allowbreak STAGE\_PLAN='targets'} and \texttt{--m 36 \allowbreak --sealed-folds 4 \allowbreak --sealed-block 10} added to \texttt{DEEP\_ARGS} (sealed ICR; files renamed \texttt{deep\_cifar10sealed\_s<seed>\_targets.csv})
+\item \texttt{python experiments/unlearning\_r2.py \allowbreak --only s1 \allowbreak --v2} and the sealed CIFAR-10 command with \texttt{--sealed-pilot-frac 0.125 \allowbreak --sealed-gate 1} (variant of Table~\ref{tab:sv2}; files renamed \texttt{deep\_cifar10sealedv2\_s<seed>\_targets.csv})
 \item \texttt{python paper/make\_supp\_deep.py} (writes \texttt{paper/supp\_deep.tex} from \texttt{results/deep/})
 \item \texttt{python paper/make\_supp\_tables.py} (writes \texttt{paper/supp\_tables.tex})
 \item \texttt{python -m pytest tests}
