@@ -16,7 +16,7 @@ from fortress_fl.unlearning import (UnlearnableFL, UnlearnRequest, ShardedFL, da
                                     SeedEscrow, LinearModel)
 
 from fortress_fl.unlearning.provenance import ProvenanceLedger
-from fortress_fl.unlearning.canary import pair_scores
+from fortress_fl.unlearning.canary import FOLD_SALT, _fold_labels, pair_scores
 from fortress_fl.unlearning.sealed import _check_folds, assign_real_twin_folds
 
 
@@ -127,6 +127,53 @@ def test_fold_assignment_is_balanced_seeded_and_regenerable():
         one[clients[0]["id"]]["fold_sha256"]
 
 
+def test_pilot_share_gives_pilot_and_even_audit_folds():
+    clients, _, info = data.build_federation("synthetic", n_clients=4, n_per_client=8,
+                                             dim=10, seed=31)
+    D = info["dim"]
+    seeds = {c["id"]: (1 << 180) + 41 * i + 3 for i, c in enumerate(clients)}
+    man = plant_canaries(clients, 12, D, seeds=seeds, n_folds=4, pilot_frac=1 / 8)
+    for cid in man:
+        labels = [p["fold"] for p in man[cid]["pairs"]]
+        sizes = np.bincount(labels, minlength=4)
+        assert sizes[3] == 2                                            # pilot: ceil(12/8) = 2
+        assert sorted(sizes[:3]) == [3, 3, 4]                           # audit folds share 10 pairs
+        again = regenerate_manifest(seeds[cid], 12, D, 1.0, n_folds=4, pilot_frac=1 / 8)
+        assert [p["fold"] for p in again["pairs"]] == labels
+        assert again["fold_sha256"] == man[cid]["fold_sha256"]
+    for bad in (dict(pilot_frac=0.0), dict(pilot_frac=1.0), dict(pilot_frac=0.9)):
+        try:
+            plant_canaries(clients, 12, D, seeds=seeds, n_folds=4, **bad)
+            raise AssertionError(f"{bad} must be rejected")
+        except ValueError:
+            pass
+    try:
+        _fold_labels(5, 4, 4, pilot_frac=0.25)     # pilot 1 pair, 3 left for 3 audit folds: ok
+        _fold_labels(5, 3, 4, pilot_frac=0.25)     # pilot 1 pair, 2 left for 3 audit folds
+        raise AssertionError("too few pairs for the audit folds must be rejected")
+    except ValueError:
+        pass
+
+
+def test_no_pilot_labels_match_the_old_formula():
+    clients, _, info = data.build_federation("synthetic", n_clients=4, n_per_client=8,
+                                             dim=10, seed=32)
+    D = info["dim"]
+    old = lambda key, m, n: np.random.default_rng(key).permutation(np.arange(m) % n)
+    for key, m, n in [(7, 13, 4), ([3, FOLD_SALT], 12, 3), ([9, 1, FOLD_SALT], 5, 1)]:
+        assert np.array_equal(_fold_labels(key, m, n), old(key, m, n))
+    seeds = {c["id"]: (1 << 170) + 29 * i + 5 for i, c in enumerate(clients)}
+    man = plant_canaries(clients, 13, D, seeds=seeds, n_folds=4, pilot_frac=None)
+    for cid in man:
+        assert [p["fold"] for p in man[cid]["pairs"]] == \
+            list(old([seeds[cid], FOLD_SALT], 13, 4))
+    fm = assign_real_twin_folds(plant_real_twins(clients, pair_fraction=1.0, seed=32), 4, seed=32)
+    for cid in fm:
+        rng = np.random.default_rng([32, 104729, int(cid[1:])])
+        assert [p["fold"] for p in fm[cid]["pairs"]] == \
+            list(rng.permutation(np.arange(len(fm[cid]["pairs"])) % 4))
+
+
 def test_sealed_icr_passes_commit_before_reveal():
     clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
                                                 dim=64, seed=13)
@@ -142,6 +189,39 @@ def test_sealed_icr_passes_commit_before_reveal():
     chk = check_commit_before_reveal(g.ledger)
     assert chk["passed"] and chk["violations"] == []
     assert g.ledger.verify_chain()
+
+
+def test_gated_reveal_does_not_audit_failing_candidates(monkeypatch):
+    # Stub of the reveal: the pilot always flags the model, audits never issue.
+    from types import SimpleNamespace
+    from fortress_fl.unlearning import sealed as sealed_mod
+    calls = []
+
+    def fake_reveal(fl, theta, fold_man, wave, label, eps, alpha, seed, reveal_source):
+        calls.append(label)
+        return SimpleNamespace(status="REVOKED" if label == "pilot" else "UNDETERMINED",
+                               delta_upper=0.0)
+    monkeypatch.setattr(sealed_mod, "_reveal", fake_reveal)
+    clients, test, info = data.build_federation("synthetic", n_clients=10, n_per_client=12,
+                                                dim=64, seed=13)
+    man = plant_canaries(clients, 6, info["dim"], seed=13, n_folds=4)     # 3 audit folds + pilot
+    fl = UnlearnableFL(clients, info["dim"], participation=0.8, seed=13, security_param=256)
+    fl.train(12)
+    tg = [c["id"] for c in clients[:5]]
+    val = {"X": test["X"], "y": test["y"]}
+    # max_drop < 0 demands more than the base accuracy plus one: no candidate passes the guard
+    r = sealed_icr(copy.deepcopy(fl), tg, man, n_folds=4, eps=0.3, block=2, max_rounds=4, seed=0,
+                   commit=True, val=val, max_drop=-1.0, gate_reveal=True)
+    assert calls == ["pilot"]                                            # no audit fold opened
+    assert r["attempts"] == [] and r["folds_used"] == [] and r["gated_skips"] == 3
+    assert r["audit_power"] is True and r["recovery_rounds"] == 4        # candidates at 0, 2, 4
+    assert r["certified_status"] == "NOT_AUDITED" and r["status"] == "RETRAINED"
+    # guard always passes: every audit fold is opened in turn and nothing is skipped
+    calls.clear()
+    r = sealed_icr(copy.deepcopy(fl), tg, man, n_folds=4, eps=0.3, block=2, max_rounds=4, seed=0,
+                   commit=True, val=val, max_drop=1.0, gate_reveal=True)
+    assert calls == ["pilot", 0, 1, 2] and r["folds_used"] == [0, 1, 2]
+    assert r["gated_skips"] == 0 and r["recovery_rounds"] == 4         # blocks of 2 and 2 rounds
 
 
 def test_unpowered_pilot_skips_recovery_and_retrains():

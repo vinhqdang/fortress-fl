@@ -61,7 +61,7 @@ def build(cfg, seed, poison=0, target=None):
     else:
         man = plant_canaries(clients, cfg["m"], dim, seed=seed, scale=cfg.get("scale", 1.0),
                              kind=cfg.get("ckind", "gaussian"), seeds=cfg.get("secret_seeds"),
-                             n_folds=cfg.get("n_folds", 1))
+                             n_folds=cfg.get("n_folds", 1), pilot_frac=cfg.get("pilot_frac"))
     honest = [c["id"] for c in clients if not c["byzantine"]]
     if target is not None:
         tg = [honest[(target + i) % len(honest)] for i in range(cfg["W"])]

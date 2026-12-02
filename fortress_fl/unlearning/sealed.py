@@ -23,7 +23,7 @@ import numpy as np
 
 from vouch.verify.betting import OneSidedEProcess
 
-from .canary import _manifest, fold_manifests, pair_scores
+from .canary import _manifest, fold_base, fold_manifests, pair_scores
 from .certify import certify_model
 from .provenance import PILOT_FOLD, digest_array
 from .recovery import participation_counts, select_entangled
@@ -31,14 +31,17 @@ from .system import UnlearnableFL, UnlearnRequest
 from .verification import accuracy, per_sample_loss
 
 
-def assign_real_twin_folds(manifests: Dict[str, Dict], n_folds: int, seed: int) -> Dict[str, Dict]:
+def assign_real_twin_folds(manifests: Dict[str, Dict], n_folds: int, seed: int,
+                           pilot_frac=None) -> Dict[str, Dict]:
     """
     Split the pairs of real-twin manifests (``plant_real_twins``) into ``n_folds`` folds.
 
     Each client's pairs get a balanced fold labelling (fold sizes differ by at most one)
-    drawn uniformly at random from a seed the operator never sees. The manifest commits
-    to each fold by digest (``fold_sha256``), exactly as for canary folds, so a fold
-    cannot be swapped after the commitment. Returns new manifests; the inputs are not
+    drawn uniformly at random from a seed the operator never sees. With ``pilot_frac`` the
+    last fold is a pilot of max(1, ceil(pilot_frac * m)) pairs per client and the other
+    folds are split evenly over the audit folds (see ``canary.fold_base``). The manifest
+    commits to each fold by digest (``fold_sha256``), exactly as for canary folds, so a
+    fold cannot be swapped after the commitment. Returns new manifests; the inputs are not
     modified.
     """
     if n_folds < 1:
@@ -46,7 +49,7 @@ def assign_real_twin_folds(manifests: Dict[str, Dict], n_folds: int, seed: int) 
     out = {}
     for cid, m in manifests.items():
         rng = np.random.default_rng([seed, 104729, int(cid[1:])])
-        labels = rng.permutation(np.arange(len(m["pairs"])) % n_folds)
+        labels = rng.permutation(fold_base(len(m["pairs"]), n_folds, pilot_frac))
         pairs = [dict(p, fold=int(f)) for p, f in zip(m["pairs"], labels)]
         out[cid] = {**m, **_manifest(pairs, n_folds)}
     return out
@@ -83,7 +86,7 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
                eps: float = 0.2, alpha: float = 0.05, block: int = 5, max_rounds: int = 30,
                q: float = 1.0, val: Optional[Dict] = None, max_drop: float = 0.03,
                reveal_source: str = "seeded", seed: Optional[int] = None,
-               commit: bool = False, pilot: bool = True) -> Dict:
+               commit: bool = False, pilot: bool = True, gate_reveal: bool = False) -> Dict:
     """
     Incremental certified recovery with fold-wise sealed audits.
 
@@ -97,6 +100,17 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
     ``block * 2**(k-1)``, truncated so that the total recovery rounds never exceed
     ``max_rounds``. The loop stops at the first audit that is ISSUED with utility
     within ``max_drop``, when the audit folds run out, or when the round budget is spent.
+
+    Guard-gated reveal (``gate_reveal=True``): a fold is opened only for a candidate
+    whose validation accuracy already passes the guard (acc >= base_acc - max_drop, with
+    base_acc the accuracy of ``fl.theta`` on ``val``; the guard always passes when
+    ``val`` is None). A candidate that fails the guard is not audited and no fold is
+    spent: it is counted in ``gated_skips`` and recovery continues. The recovery blocks
+    are then indexed by the recovery steps taken, j = 1, 2, ..., with length
+    ``block * 2**(j-1)``, and the loop ends at the first ISSUED audit (the release), when
+    the audit folds run out, or when the round budget is spent. With ``gate_reveal=False``
+    every candidate is audited and j equals k, so the procedure is as described above.
+    ``attempts`` lists only the audits actually run.
 
     Unpowered wave: with ``pilot=True``, if the pilot fold does not flag the
     pre-unlearning model (``audit_power`` False), any certificate would be vacuous. The
@@ -134,6 +148,7 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
 
     cost = {"bytes": 0.0, "flops": 0.0, "energy_j": 0.0, "rounds": 0}
     attempts, folds_used, done, active = [], [], 0, []
+    gated_skips = 0
     if unpowered:
         # The pilot did not flag the pre-unlearning model, so a certificate would be vacuous:
         # no subtraction, recovery or audit is run and the release is the exact retraining.
@@ -143,21 +158,26 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
         active = select_entangled(fl, wave, q)
         f.unlearn(req, "subtract")                   # no client cost
         theta, reps = f.theta.copy(), dict(f.reputations)
-        k = 1
+        k, j = 1, 0                                  # next audit fold + 1, recovery steps so far
         while True:
-            fold = k - 1
-            cert = _reveal(f, theta, fold_manifests(manifests, fold), wave, fold, eps,
-                           alpha / n_audit, seed, reveal_source)
-            folds_used.append(fold)
             acc = accuracy(theta, val, f.model) if val is not None else None
             ok = base_acc is None or acc >= base_acc - max_drop
-            attempts.append({"audit": k, "fold": fold, "rounds": done, "status": cert.status,
-                             "val_acc": acc, "utility_ok": ok, "delta_upper": cert.delta_upper})
-            if cert.status == "ISSUED" and ok:
-                break
-            if k >= n_audit:
-                break
-            blk = min(block * 2 ** (k - 1), max_rounds - done)
+            if gate_reveal and not ok:
+                gated_skips += 1                     # candidate not audited, no fold spent
+            else:
+                fold = k - 1
+                cert = _reveal(f, theta, fold_manifests(manifests, fold), wave, fold, eps,
+                               alpha / n_audit, seed, reveal_source)
+                folds_used.append(fold)
+                attempts.append({"audit": k, "fold": fold, "rounds": done, "status": cert.status,
+                                 "val_acc": acc, "utility_ok": ok, "delta_upper": cert.delta_upper})
+                if cert.status == "ISSUED" and ok:
+                    break
+                if k >= n_audit:
+                    break
+                k += 1
+            j += 1
+            blk = min(block * 2 ** (j - 1), max_rounds - done)
             if blk <= 0:
                 break
             theta, reps, c = f._run_rounds(theta, reps, T + done, blk, active, "recover",
@@ -165,10 +185,12 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
             for key in cost:
                 cost[key] += c.get(key, 0)
             done += blk
-            k += 1
-        last = attempts[-1]
-        cert_status = last["status"]
-        certified = cert_status == "ISSUED" and last["utility_ok"]
+        if attempts:
+            last = attempts[-1]
+            cert_status = last["status"]
+            certified = cert_status == "ISSUED" and last["utility_ok"]
+        else:
+            cert_status, certified = "NOT_AUDITED", False     # every candidate failed the guard
     part = participation_counts(f, T)
     if certified:
         status, fallback = "ISSUED", False
@@ -190,7 +212,7 @@ def sealed_icr(fl: UnlearnableFL, wave: Sequence[str], manifests: Dict, n_folds:
             "theta": theta, "cost": cost, "rounds": cost["rounds"], "recovery_rounds": done,
             "attempts": attempts, "audit_power": audit_power, "targeted": q < 1.0,
             "model_hash": digest_array(theta), "n_recovery_clients": len(active),
-            "participation": part, "folds_used": folds_used}
+            "participation": part, "folds_used": folds_used, "gated_skips": gated_skips}
 
 
 def canary_scrub(theta: np.ndarray, model, pairs: List[Dict], lr: float = 2.0,

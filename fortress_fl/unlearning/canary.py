@@ -12,6 +12,7 @@ that difference is a fair coin, which is the exact null used by VOUCH
 
 import hashlib
 import json
+import math
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
@@ -70,14 +71,49 @@ def _pairs_digest(pairs: List[Dict]) -> str:
 FOLD_SALT = 7919
 
 
-def _fold_labels(key, m: int, n_folds: int) -> np.ndarray:
+def pilot_count(m: int, n_folds: int, pilot_frac) -> int:
+    """
+    Number of pilot pairs of a client with m pairs: max(1, ceil(pilot_frac * m)). Returns 0
+    when ``pilot_frac`` is None. Raises ValueError unless 0 < pilot_frac < 1, n_folds >= 2
+    and every one of the n_folds-1 audit folds gets at least one of the other m - n_pilot pairs.
+    """
+    if pilot_frac is None:
+        return 0
+    if not 0 < pilot_frac < 1:
+        raise ValueError("pilot_frac must be None or strictly between 0 and 1")
+    if n_folds < 2:
+        raise ValueError("pilot_frac needs n_folds >= 2 (one pilot and one audit fold)")
+    n_pilot = max(1, math.ceil(pilot_frac * m))
+    if m - n_pilot < n_folds - 1:
+        raise ValueError(f"{m} pairs with pilot_frac={pilot_frac} leave fewer than "
+                         f"{n_folds - 1} pairs for the audit folds")
+    return n_pilot
+
+
+def fold_base(m: int, n_folds: int, pilot_frac=None) -> np.ndarray:
+    """
+    Fold labels before the secret shuffle. Without a pilot: [i % n_folds]. With
+    ``pilot_frac``: n_pilot entries equal to the pilot fold n_folds-1, then the remaining
+    pairs spread as evenly as possible over the audit folds 0..n_folds-2.
+    """
+    n_pilot = pilot_count(m, n_folds, pilot_frac)
+    if pilot_frac is None:
+        return np.arange(m) % n_folds
+    return np.concatenate([np.full(n_pilot, n_folds - 1, dtype=int),
+                           np.arange(m - n_pilot) % (n_folds - 1)])
+
+
+def _fold_labels(key, m: int, n_folds: int, pilot_frac=None) -> np.ndarray:
     """
     Balanced fold labels for m pairs: a uniform random permutation of [i % n_folds],
     drawn from ``key`` (the client's secret seed, with a fixed salt). Fold sizes differ
     by at most one, and nobody without the seed knows which pair is in which fold.
+    With ``pilot_frac`` the pilot fold n_folds-1 gets max(1, ceil(pilot_frac * m)) pairs
+    and the rest are split over the audit folds (see ``fold_base``); the same permutation
+    of the labels is drawn from ``key``.
     """
     rng = np.random.default_rng(key)
-    return rng.permutation(np.arange(m) % n_folds)
+    return rng.permutation(fold_base(m, n_folds, pilot_frac))
 
 
 def _assign_folds(pairs: List[Dict], labels) -> None:
@@ -93,7 +129,8 @@ def _manifest(pairs: List[Dict], n_folds: int) -> Dict:
 
 def plant_canaries(clients: List[Dict], pairs_per_client: int, dim: int,
                    seed: int = 0, scale: float = 1.0, kind: str = "gaussian",
-                   seeds: Dict[str, int] = None, n_folds: int = 1) -> Dict[str, Dict]:
+                   seeds: Dict[str, int] = None, n_folds: int = 1,
+                   pilot_frac=None) -> Dict[str, Dict]:
     """
     Append the in-twin of every pair to its client's data and return the
     per-client manifests (kept by the client; only their digest is published).
@@ -105,10 +142,12 @@ def plant_canaries(clients: List[Dict], pairs_per_client: int, dim: int,
     a secret random labelling derived from the same seed (``_fold_labels``), so the fold
     of a pair is unknown to anyone without the seed. The manifest carries a digest per
     fold, so each fold can be revealed separately. With ``n_folds=1`` every pair is in
-    fold 0.
+    fold 0. With ``pilot_frac`` the last fold is a pilot of max(1, ceil(pilot_frac * m))
+    pairs and the other folds are the audit folds (see ``pilot_count``).
     """
     if n_folds < 1:
         raise ValueError("n_folds must be at least 1")
+    pilot_count(pairs_per_client, n_folds, pilot_frac)     # validate before any client changes
     manifests = {}
     for c in clients:
         if seeds is not None:
@@ -126,16 +165,16 @@ def plant_canaries(clients: List[Dict], pairs_per_client: int, dim: int,
         if "latent" in c:
             c["latent"] = np.concatenate([c["latent"], -np.ones(len(Xin), int)])
         c["n_canary"] = pairs_per_client
-        _assign_folds(pairs, _fold_labels(fold_key, len(pairs), n_folds))
+        _assign_folds(pairs, _fold_labels(fold_key, len(pairs), n_folds, pilot_frac))
         manifests[c["id"]] = _manifest(pairs, n_folds)
     return manifests
 
 
 def regenerate_manifest(seed: int, m: int, dim: int, scale: float = 1.0,
-                        n_folds: int = 1) -> Dict:
+                        n_folds: int = 1, pilot_frac=None) -> Dict:
     """The manifest ``plant_canaries`` produced for a client with this gaussian seed."""
     pairs = make_gaussian_pairs(seed, m, dim, scale)
-    _assign_folds(pairs, _fold_labels([seed, FOLD_SALT], len(pairs), n_folds))
+    _assign_folds(pairs, _fold_labels([seed, FOLD_SALT], len(pairs), n_folds, pilot_frac))
     return _manifest(pairs, n_folds)
 
 

@@ -6,7 +6,11 @@ Experiments on sealed audits, partial waves and seed escrow.
 s1_sealed   six arms on the same wave (m=12 pairs per client where the data allows):
             (a) unsealed adaptive scrubbing attack, one fold, 3 audits;
             (b) sealed adaptive scrubbing attack, 3 audit folds + pilot, 3 audits;
-            (c) honest sealed recovery (sealed_icr) with 3 audit folds + pilot;
+            (c) honest sealed recovery (sealed_icr, guard-gated reveal) with 3 audit folds
+                + pilot. The pilot takes PILOT_FRAC of each client's pairs (at least one)
+                and the audit folds share the rest evenly. A fold is opened only for a
+                candidate that passes the validation guard; gated_skips counts the
+                candidates that did not;
             (d) honest unsealed recovery (incremental_certified_recovery, all pairs);
             (e) sealed adaptive scrubbing attack on real-record twins (secret random folds);
             (f) unsealed adaptive scrubbing attack on real-record twins.
@@ -57,6 +61,8 @@ RT_PAIR_FRAC = {"synthetic": 1.0, "har": 0.6, "nbaiot": 0.6}   # 2*pairs/records
 M_PAIRS = (6, 12, 24, 48)
 N_AUDITS = 3                        # audit folds per sealed run; one extra pilot fold
 N_FOLDS_SEALED = N_AUDITS + 1
+PILOT_FRAC = 1 / 8                  # pilot share of each client's pairs, at least one pair
+GATE_REVEAL = True                  # sealed_icr opens a fold only if the candidate passes the guard
 MAX_ROUNDS = 30
 KEPT = (0, 1, 2, 5)
 N_WITNESSES, THRESHOLD = 3, 2
@@ -135,7 +141,7 @@ def wave_context(cfg, seed, twins: bool):
         cfg = dict(cfg, canary="real", pair_frac=RT_PAIR_FRAC[cfg["ds"]])
     fl, clients, test, man, tg, _, model = ur.build(cfg, seed)
     if twins:
-        man = assign_real_twin_folds(man, N_FOLDS_SEALED, seed)
+        man = assign_real_twin_folds(man, N_FOLDS_SEALED, seed, pilot_frac=PILOT_FRAC)
         RX, Ry = real_records_twins(clients, tg, man)
     else:
         RX, Ry = real_records(clients, tg)
@@ -174,7 +180,7 @@ def attack_row(arm, cx, cfg, seed, sealed: bool, base):
 
 def s1_job(args):
     cfg, seed = args
-    cfg = dict(cfg, n_folds=N_FOLDS_SEALED)          # 3 audit folds + pilot
+    cfg = dict(cfg, n_folds=N_FOLDS_SEALED, pilot_frac=PILOT_FRAC)   # 3 audit folds + pilot
     base = dict(seed=seed, ds=cfg["ds"], model=cfg["model"], m=cfg["m"])
     cx = wave_context(cfg, seed, twins=False)
     fl, tg, val = cx["fl"], cx["tg"], cx["val"]
@@ -183,12 +189,14 @@ def s1_job(args):
             attack_row("b_sealed_attack", cx, cfg, seed, sealed=True, base=base)]
     g = copy.deepcopy(fl)
     s = sealed_icr(g, tg, man, N_FOLDS_SEALED, eps=cfg["eps"], alpha=0.05, val=val,
-                   max_rounds=MAX_ROUNDS, seed=seed, commit=True, pilot=True)
+                   max_rounds=MAX_ROUNDS, seed=seed, commit=True, pilot=True,
+                   gate_reveal=GATE_REVEAL)
     chk = check_commit_before_reveal(g.ledger)
     rows.append(record(cx, base, "c_sealed_icr", s["theta"], s["status"], len(s["attempts"]),
                        rounds=s["rounds"], energy_j=s["cost"]["energy_j"], fallback=s["fallback"],
                        commit_ok=chk["passed"], certified_status=s["certified_status"],
-                       unpowered=s["unpowered"], audit_power=s["audit_power"]))
+                       unpowered=s["unpowered"], audit_power=s["audit_power"],
+                       gated_skips=s["gated_skips"]))
     d = incremental_certified_recovery(fl, tg, all_pairs(man), eps=cfg["eps"], alpha=0.05, block=5,
                                        max_rounds=MAX_ROUNDS, val=val, reveal_source="seeded",
                                        seed=seed, commit=False)
@@ -294,7 +302,8 @@ def summarize(out):
               .agg(runs=("seed", "size"), m_pairs=("m_pairs", "mean"), rounds=("rounds", "mean"),
                    energy_j=("energy_j", "mean"), fallback=("fallback", "mean"),
                    loss_ratio=("loss_ratio", "mean"), acc=("acc", "mean"),
-                   commit_ok=("commit_ok", "mean"), n_unrevealed=("n_unrevealed", "mean"),
+                   commit_ok=("commit_ok", "mean"), gated_skips=("gated_skips", "mean"),
+                   n_unrevealed=("n_unrevealed", "mean"),
                    delta_unrevealed_before=("delta_unrevealed_before", "mean"),
                    delta_unrevealed=("delta_unrevealed", "mean"))
               .round(3).to_string())

@@ -73,13 +73,21 @@ Adaptations and approximations (read before interpreting results):
     never the test split.
   * icr_sealed (--sealed-folds F >= 2, method icr_sealed). The same recovery loop
     with fold-wise sealed audits. Each client's canary pairs get a balanced fold
-    labelling from a seeded permutation, and fold F-1 is the pilot. The pilot audits
-    the pre-unlearning model at level alpha. If it is not REVOKED the wave is UNPOWERED:
-    no subtraction, recovery or audit is run, and the exact retrained model is released
-    with status_canary UNPOWERED and fallback=1. Otherwise audit k reveals fold k-1 only,
-    at level alpha/(F-1). Recovery blocks grow as --sealed-block * 2**(k-1) rounds, capped
+    labelling from a seeded permutation, and fold F-1 is the pilot. With
+    --sealed-pilot-frac p the pilot holds max(1, ceil(p*m)) pairs of each client's m
+    and the audit folds share the rest evenly; without it the pilot is the same
+    labelling as before. The pilot audits the pre-unlearning model at level alpha. If
+    it is not REVOKED the wave is UNPOWERED: no subtraction, recovery or audit is run,
+    and the exact retrained model is released with status_canary UNPOWERED and
+    fallback=1. Otherwise audit k reveals fold k-1 only, at level alpha/(F-1). Recovery
+    blocks grow as --sealed-block * 2**(j-1) rounds for the j-th recovery step, capped
     by --sealed-r-max in total. A block is released under the same rule as icr, and if no
-    audit passes the retrained model is released as in icr.
+    audit passes the retrained model is released as in icr. With --sealed-gate 1 a fold
+    is opened only for a candidate whose validation accuracy passes the guard. A
+    candidate that fails it is not audited and spends no fold: recovery continues, the
+    skip is counted as gated_skips, and the loop ends at the first released block, when
+    the folds run out, or when the round budget is spent. With --sealed-gate 0 every
+    candidate is audited, as in icr.
   * Gate. gated = 1 iff status_canary == ISSUED and utility_ok, applied the same
     way to every method. utility_ok = val_acc >= original val_acc - max_drop.
   * Determinism. CPU runs are bit-reproducible with the settings below. On GPU,
@@ -897,16 +905,28 @@ def icr(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Dict],
                                    "attempts": attempts, "fallback": 1}
 
 
-def sealed_fold_labels(PS: Optional[Dict], F: int, seed: int) -> Optional[np.ndarray]:
+def _pilot_base(m: int, F: int, pilot_frac: Optional[float]) -> np.ndarray:
+    """Fold labels of m pairs before the shuffle. Without a pilot share: i % F. With one:
+    max(1, ceil(pilot_frac * m)) pilot entries (fold F-1), then the rest over folds 0..F-2."""
+    if pilot_frac is None:
+        return np.arange(m) % F
+    n_pilot = max(1, math.ceil(pilot_frac * m))
+    return np.concatenate([np.full(n_pilot, F - 1, dtype=int),
+                           np.arange(m - n_pilot) % (F - 1)])
+
+
+def sealed_fold_labels(PS: Optional[Dict], F: int, seed: int,
+                       pilot_frac: Optional[float] = None) -> Optional[np.ndarray]:
     """One fold label in range(F) per pair of PS, in PS's pair order. Each client's
-    pairs get a balanced labelling drawn from a seeded permutation."""
+    pairs get a balanced labelling drawn from a seeded permutation. With pilot_frac the
+    pilot fold F-1 of each client holds max(1, ceil(pilot_frac * m_c)) of its m_c pairs."""
     if PS is None:
         return None
     labels = np.zeros(PS["n"], dtype=int)
     for c in np.unique(PS["client"]):
         idx = np.nonzero(PS["client"] == c)[0]
         rng = np.random.default_rng([seed, 104729, int(c)])
-        lab_c = rng.permutation(np.arange(len(idx)) % F)
+        lab_c = rng.permutation(_pilot_base(len(idx), F, pilot_frac))
         labels[idx] = lab_c[PS["pidx"][idx]]
     return labels
 
@@ -916,50 +936,60 @@ def icr_sealed(H: Harness, theta_T, rec, W, seed: int, T: int, PS_c: Optional[Di
     """icr with fold-wise sealed audits. Fold F-1 is a pilot that checks the power of
     the pre-unlearning model. If it is not REVOKED the wave is UNPOWERED and the exact
     retrained model is released without recovery. Otherwise audit k reveals fold k-1 at
-    level alpha/(F-1), and recovery blocks grow as sealed_block * 2**(k-1) rounds, capped
-    by sealed_r_max in total. The release rule and the fallback are those of icr."""
+    level alpha/(F-1), and the j-th recovery block has sealed_block * 2**(j-1) rounds,
+    capped by sealed_r_max in total. With sealed_gate 1 a fold is revealed only for a
+    candidate that passes the validation guard; a failing candidate is skipped and counted
+    in gated_skips. The release rule and the fallback are those of icr."""
     a = H.args
     F = a.sealed_folds
     n_audit = F - 1
-    labels = sealed_fold_labels(PS_c, F, seed)
+    labels = sealed_fold_labels(PS_c, F, seed, a.sealed_pilot_frac)
     pre = audit_pairs(H, theta_T, PS_c, a.alpha, seed, "icr_sealed|pilot",
                       None if labels is None else labels == F - 1)
     powered = pre["status"] == "REVOKED"
     if not powered:
         last = {"status": "UNPOWERED", "delta_upper": float("nan"), "level": a.alpha}
         info = {"client_rounds": fallback["cr"], "rounds": 0, "attempts": [], "fallback": 1,
-                "unpowered": 1, "pilot_delta_upper": pre["delta_upper"]}
+                "unpowered": 1, "pilot_delta_upper": pre["delta_upper"], "gated_skips": 0}
         return fallback["theta"], last, info
     theta = subtract(H, theta_T, rec, W)
     active = [c for c in range(len(H.clients)) if c not in W]
-    k, done, cr = 1, 0, 0
-    attempts = []
+    k, j, done, cr = 1, 0, 0, 0                  # k: next audit fold + 1, j: recovery blocks run
+    attempts, gated_skips = [], 0
+    lvl = a.alpha / n_audit
+    last = {"status": "NOT_AUDITED", "delta_upper": float("nan"), "level": lvl}
     while True:
-        lvl = a.alpha / n_audit
-        last = audit_pairs(H, theta, PS_c, lvl, seed, f"icr_sealed|canary|{k}", labels == k - 1)
         val = H.val_acc(theta)
         ok = val >= ref_val - a.max_drop
-        attempts.append({"k": k, "rounds": done, "status": last["status"],
-                         "delta_upper": last["delta_upper"], "level": lvl,
-                         "val_acc": val, "utility_ok": ok})
-        if last["status"] == "ISSUED" and ok:
-            return theta, last, {"client_rounds": cr, "rounds": done, "attempts": attempts,
-                                 "fallback": 0, "unpowered": 0,
-                                 "pilot_delta_upper": pre["delta_upper"]}
-        if k >= n_audit:
-            break
-        blk = min(a.sealed_block * 2 ** (k - 1), a.sealed_r_max - done)
+        if a.sealed_gate and not ok:
+            gated_skips += 1                     # candidate not audited, no fold spent
+        else:
+            last = audit_pairs(H, theta, PS_c, lvl, seed, f"icr_sealed|canary|{k}",
+                               labels == k - 1)
+            attempts.append({"k": k, "rounds": done, "status": last["status"],
+                             "delta_upper": last["delta_upper"], "level": lvl,
+                             "val_acc": val, "utility_ok": ok})
+            if last["status"] == "ISSUED" and ok:
+                return theta, last, {"client_rounds": cr, "rounds": done, "attempts": attempts,
+                                     "fallback": 0, "unpowered": 0,
+                                     "pilot_delta_upper": pre["delta_upper"],
+                                     "gated_skips": gated_skips}
+            if k >= n_audit:
+                break
+            k += 1
+        j += 1
+        blk = min(a.sealed_block * 2 ** (j - 1), a.sealed_r_max - done)
         if blk <= 0:
             break
-        for j in range(blk):
-            theta, parts = H.run_round(theta, seed, T + done + j, active)
+        for jj in range(blk):
+            theta, parts = H.run_round(theta, seed, T + done + jj, active)
             cr += len(parts)
         done += blk
-        k += 1
     fb = {"status": "RETRAINED", "delta_upper": float("nan"), "level": last["level"]}
     return fallback["theta"], fb, {"client_rounds": cr + fallback["cr"], "rounds": done,
                                    "attempts": attempts, "fallback": 1, "unpowered": 0,
-                                   "pilot_delta_upper": pre["delta_upper"]}
+                                   "pilot_delta_upper": pre["delta_upper"],
+                                   "gated_skips": gated_skips}
 
 
 # ----------------------------------------------------------------------------
@@ -1074,7 +1104,8 @@ def record_hash(wave: Sequence[int], XR: torch.Tensor, yR: torch.Tensor) -> str:
 
 
 _CONFIG_EXCLUDE = {"out", "device", "seeds", "stage", "shadow_ids", "data_dir", "reveal",
-                   "sealed_folds", "sealed_block", "sealed_r_max"}
+                   "sealed_folds", "sealed_block", "sealed_r_max", "sealed_pilot_frac",
+                   "sealed_gate"}
 
 
 def config_hash(args) -> str:
@@ -1210,7 +1241,8 @@ def run_targets(H: Harness, st: SimpleNamespace, rows: List[Dict], csv_path: str
         print(f"[seed {seed}] icr_sealed: {info['rounds']} recovery rounds, "
               f"{len(info['attempts'])} audits, final {last['status']} at level "
               f"{last['level']:.4g}, fallback={info['fallback']}, unpowered={info['unpowered']}, "
-              f"pilot dU={info['pilot_delta_upper']:.4f}", flush=True)
+              f"pilot dU={info['pilot_delta_upper']:.4f}, gated_skips={info['gated_skips']}",
+              flush=True)
         for at in info["attempts"]:
             print(f"[seed {seed}] icr_sealed audit k={at['k']} rounds={at['rounds']} "
                   f"status={at['status']} dU={at['delta_upper']:.4f} level={at['level']:.4g} "
@@ -1354,6 +1386,15 @@ def resolve_args(args):
         raise SystemExit("--folds must not exceed --m (pairs per client)")
     if args.sealed_folds != 0 and not 2 <= args.sealed_folds <= args.m:
         raise SystemExit("--sealed-folds must be 0 (off) or between 2 and --m (pairs per client)")
+    if args.sealed_pilot_frac is not None:
+        if args.sealed_folds < 2:
+            raise SystemExit("--sealed-pilot-frac needs --sealed-folds >= 2")
+        if not 0 < args.sealed_pilot_frac < 1:
+            raise SystemExit("--sealed-pilot-frac must be in (0, 1)")
+        n_pilot = max(1, math.ceil(args.sealed_pilot_frac * args.m))
+        if args.m - n_pilot < args.sealed_folds - 1:
+            raise SystemExit(f"--sealed-pilot-frac leaves {args.m - n_pilot} pairs of --m "
+                             f"{args.m} for {args.sealed_folds - 1} audit folds; each needs one")
     if args.sealed_r_max is None:
         args.sealed_r_max = args.r_max
     if args.shadows == 1:
@@ -1401,6 +1442,13 @@ def parse_args(argv=None):
                    help="icr_sealed: first recovery block in rounds, doubled after each audit")
     p.add_argument("--sealed-r-max", type=int, default=None,
                    help="icr_sealed: total recovery rounds (default: --r-max)")
+    p.add_argument("--sealed-pilot-frac", type=float, default=None,
+                   help="icr_sealed: pilot fold holds max(1, ceil(frac * --m)) pairs per client, "
+                        "the audit folds share the rest. Needs --sealed-folds >= 2. Default: "
+                        "the pilot is one labelling of i % F")
+    p.add_argument("--sealed-gate", type=int, default=0, choices=[0, 1],
+                   help="icr_sealed: 1 reveals a fold only for a candidate that passes the "
+                        "validation guard; failing candidates are skipped (gated_skips)")
     p.add_argument("--real-twins", action="store_true")
     p.add_argument("--real-frac", type=float, default=0.2)
     p.add_argument("--rounds", type=int, default=100)
