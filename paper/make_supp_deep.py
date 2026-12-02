@@ -15,10 +15,10 @@ RES = os.path.join(HERE, "..", "results", "deep")
 OUT = os.path.join(HERE, "supp_deep.tex")
 
 NAMES = {"none": "None (original)", "retrain": "Exact retrain",
-         "retrain_early": "Early-stopped retrain", "icr": "ICR (unsealed)",
+         "retrain_early": "Early-stopped retrain", "icr": "ICR (unsealed)", "icr_sealed": "ICR (sealed)",
          "subtract": "Subtract", "fedrecovery": "FedRecovery-style",
          "federaser": "FedEraser-style"}
-ABBR = {"ISSUED": "I", "REVOKED": "R", "UNDETERMINED": "U", "RETRAINED": "Rt", "NA": "--"}
+ABBR = {"ISSUED": "I", "REVOKED": "R", "UNDETERMINED": "U", "RETRAINED": "Rt", "UNPOWERED": "Up", "NA": "--"}
 
 
 def load(prefix):
@@ -106,6 +106,18 @@ def main():
                 + (r"In every seed the original model's mean likelihood ratio is below that of every "
                    r"out-shadow model, so U-LiRA finds no leakage of the wave's real records."
                    if below else ""))
+    g = load("deep_cifar10sealed")
+    if g is not None:
+        lines.append("")
+        lines.append(r"\textbf{Sealed ICR on CIFAR-10.} A separate run uses $m=36$ canary pairs per client "
+                     r"(the largest the 7,500-image canary pool allows), split into four balanced folds "
+                     r"per client by a seeded permutation: three audit folds and a pilot. Sealed ICR "
+                     r"audits the original model on the pilot at level $\alpha$ and retrains exactly "
+                     r"(Up) if it is not revoked; otherwise it audits one fresh fold at $\alpha/3$ after "
+                     r"subtraction and after recovery blocks of 10 and 20 rounds, and falls back to exact "
+                     r"retraining if no audit is issued with the accuracy guard passed. The other methods "
+                     r"of the same runs are listed for comparison (target stage only, no U-LiRA).")
+        table(g, "tab:ssealed", "CIFAR-10 with sealed ICR ($m=36$)", lines)
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print(f"wrote {OUT}: cifar {len(d)} rows" + (f", femnist {len(f)} rows" if f is not None else ""))

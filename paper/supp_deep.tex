@@ -59,3 +59,36 @@ Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky 
 2 & FedEraser-style & I & 0.00 & I & 0.17 & -1.64 & 0 & 0.498 & 0.514 & 0 & 0.50 \\
 \bottomrule\end{tabular}\end{table*}
 FEMNIST out-shadow models (12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, again by construction. In every seed the original model's mean likelihood ratio is below that of every out-shadow model, so U-LiRA finds no leakage of the wave's real records.
+
+\textbf{Sealed ICR on CIFAR-10.} A separate run uses $m=36$ canary pairs per client (the largest the 7,500-image canary pool allows), split into four balanced folds per client by a seeded permutation: three audit folds and a pilot. Sealed ICR audits the original model on the pilot at level $\alpha$ and retrains exactly (Up) if it is not revoked; otherwise it audits one fresh fold at $\alpha/3$ after subtraction and after recovery blocks of 10 and 20 rounds, and falls back to exact retraining if no audit is issued with the accuracy guard passed. The other methods of the same runs are listed for comparison (target stage only, no U-LiRA).
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{CIFAR-10 with sealed ICR ($m=36$) per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:ssealed}
+\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
+Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
+0 & None (original) & R & 0.74 & R & 0.55 & -- & -- & 0.411 & 0.410 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.04 & I & 0.10 & -- & -- & 0.414 & 0.390 & 1 & 1.00 \\
+0 & Early-stopped retrain & I & 0.11 & I & 0.15 & -- & -- & 0.420 & 0.404 & 1 & 0.40 \\
+0 & ICR (unsealed) & Rt & -- & I & 0.04 & -- & -- & 0.414 & 0.390 & 1 & 1.49 \\
+0 & ICR (sealed) & Rt & -- & I & -0.02 & -- & -- & 0.414 & 0.390 & 1 & 1.30 \\
+0 & Subtract & R & -0.25 & I & 0.19 & -- & -- & 0.236 & 0.242 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.25 & I & 0.19 & -- & -- & 0.235 & 0.242 & 0 & 0.00 \\
+0 & FedEraser-style & I & 0.21 & I & 0.19 & -- & -- & 0.456 & 0.438 & 1 & 0.50 \\
+\midrule
+1 & None (original) & R & 0.75 & R & 0.60 & -- & -- & 0.374 & 0.360 & 1 & 0.00 \\
+1 & Exact retrain & I & 0.21 & I & 0.20 & -- & -- & 0.365 & 0.336 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.20 & U & 0.22 & -- & -- & 0.363 & 0.352 & 1 & 0.15 \\
+1 & ICR (unsealed) & I & -0.10 & I & 0.08 & -- & -- & 0.377 & 0.354 & 1 & 0.19 \\
+1 & ICR (sealed) & I & 0.06 & I & 0.20 & -- & -- & 0.369 & 0.360 & 1 & 0.29 \\
+1 & Subtract & R & -0.13 & I & 0.15 & -- & -- & 0.220 & 0.198 & 0 & 0.00 \\
+1 & FedRecovery-style & R & -0.13 & I & 0.20 & -- & -- & 0.220 & 0.198 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.16 & I & 0.18 & -- & -- & 0.451 & 0.424 & 1 & 0.50 \\
+\midrule
+2 & None (original) & R & 0.75 & R & 0.44 & -- & -- & 0.401 & 0.364 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.14 & I & 0.19 & -- & -- & 0.406 & 0.374 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.23 & I & 0.12 & -- & -- & 0.335 & 0.356 & 1 & 0.11 \\
+2 & ICR (unsealed) & I & -0.06 & I & 0.12 & -- & -- & 0.391 & 0.378 & 1 & 0.15 \\
+2 & ICR (sealed) & Rt & -- & I & 0.20 & -- & -- & 0.406 & 0.374 & 1 & 1.30 \\
+2 & Subtract & R & -0.20 & I & 0.20 & -- & -- & 0.179 & 0.184 & 0 & 0.00 \\
+2 & FedRecovery-style & R & -0.21 & I & 0.16 & -- & -- & 0.179 & 0.184 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.20 & I & 0.13 & -- & -- & 0.471 & 0.462 & 1 & 0.50 \\
+\bottomrule\end{tabular}\end{table*}
