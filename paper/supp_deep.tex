@@ -1,0 +1,137 @@
+\section{Deep model: per-seed results}\label{sec:deepsupp}
+Table~\ref{tab:sdeep} lists every CIFAR-10 seed and method, and Table~\ref{tab:sfemnist} every FEMNIST seed and method. Status: I issued, U undetermined, R revoked, Rt fallback to exact retraining. $\Delta^{+}$ is the upper end of the audit's confidence sequence for the advantage $2p-1$ (negative values mean the ghosts are fitted better than the in-twins, i.e.\ over-forgetting). U-LiRA columns are the mean log-likelihood ratio of the wave's real records and the leave-one-out flag; `--' where the shadow stage did not run. Rounds are client rounds relative to exact retraining of the same seed. Validation accuracy is on 500 held-out images; the guard requires at least the original's minus 0.03.
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{CIFAR-10 per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:sdeep}
+\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
+Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
+0 & None (original) & R & 0.66 & R & 0.36 & 3.14 & 1 & 0.517 & 0.526 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.12 & I & 0.21 & -2.95 & 0 & 0.514 & 0.488 & 0 & 1.00 \\
+0 & Early-stopped retrain & I & 0.15 & I & 0.19 & -2.95 & 0 & 0.514 & 0.488 & 0 & 1.00 \\
+0 & ICR (unsealed) & Rt & -- & I & 0.21 & -2.95 & 0 & 0.514 & 0.488 & 0 & 1.49 \\
+0 & Subtract & R & -0.30 & I & 0.21 & -52.45 & 0 & 0.248 & 0.236 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.30 & I & 0.19 & -52.46 & 0 & 0.248 & 0.236 & 0 & 0.00 \\
+0 & FedEraser-style & I & -0.06 & I & 0.21 & -3.35 & 0 & 0.481 & 0.422 & 0 & 0.50 \\
+\midrule
+1 & None (original) & R & 0.76 & I & 0.20 & 2.03 & 1 & 0.490 & 0.502 & 1 & 0.00 \\
+1 & Exact retrain & I & -0.00 & U & -0.16 & -3.42 & 0 & 0.486 & 0.474 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.16 & U & -0.20 & -3.08 & 0 & 0.489 & 0.496 & 1 & 0.75 \\
+1 & ICR (unsealed) & I & 0.02 & U & -0.18 & -4.05 & 0 & 0.489 & 0.484 & 1 & 0.24 \\
+1 & Subtract & R & -0.24 & I & -0.08 & -62.99 & 0 & 0.190 & 0.176 & 0 & 0.00 \\
+1 & FedRecovery-style & U & -0.22 & I & 0.11 & -62.97 & 0 & 0.190 & 0.176 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.17 & I & 0.21 & -3.16 & 0 & 0.453 & 0.456 & 0 & 0.50 \\
+\midrule
+2 & None (original) & R & 0.72 & R & 0.24 & 2.81 & 1 & 0.500 & 0.462 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.08 & I & -0.18 & -3.71 & 0 & 0.498 & 0.456 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.00 & I & 0.09 & -3.09 & 0 & 0.485 & 0.462 & 1 & 0.46 \\
+2 & ICR (unsealed) & I & 0.02 & I & 0.13 & -4.68 & 0 & 0.496 & 0.454 & 1 & 0.20 \\
+2 & Subtract & U & -0.26 & R & -0.28 & -62.83 & 0 & 0.256 & 0.248 & 0 & 0.00 \\
+2 & FedRecovery-style & U & -0.26 & R & -0.30 & -62.83 & 0 & 0.256 & 0.248 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.24 & I & 0.11 & -3.46 & 0 & 0.459 & 0.468 & 1 & 0.50 \\
+\bottomrule\end{tabular}\end{table*}
+The out-shadow models (trained without the wave, 12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, at most one per seed by construction, since with four out-shadows the 95th-percentile leave-one-out threshold lies below the largest score.
+
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{FEMNIST per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:sfemnist}
+\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
+Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
+0 & None (original) & U & 0.28 & I & 0.06 & 0.12 & 0 & 0.767 & 0.762 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.10 & I & 0.09 & -0.08 & 0 & 0.768 & 0.764 & 1 & 1.00 \\
+0 & Early-stopped retrain & I & 0.16 & I & 0.07 & -0.18 & 0 & 0.754 & 0.752 & 1 & 0.85 \\
+0 & ICR (unsealed) & I & -0.12 & I & 0.20 & -0.11 & 0 & 0.774 & 0.770 & 1 & 0.15 \\
+0 & Subtract & R & -0.24 & I & 0.02 & -0.74 & 0 & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.24 & I & 0.06 & -0.74 & 0 & 0.680 & 0.704 & 0 & 0.00 \\
+0 & FedEraser-style & I & 0.18 & I & 0.23 & -1.24 & 0 & 0.475 & 0.492 & 0 & 0.50 \\
+\midrule
+1 & None (original) & U & 0.28 & I & 0.20 & 0.19 & 0 & 0.780 & 0.788 & 1 & 0.00 \\
+1 & Exact retrain & I & 0.20 & I & 0.20 & -0.02 & 0 & 0.773 & 0.788 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.15 & U & 0.20 & -0.05 & 0 & 0.768 & 0.790 & 1 & 0.95 \\
+1 & ICR (unsealed) & I & 0.02 & I & 0.20 & -0.20 & 0 & 0.770 & 0.794 & 1 & 0.05 \\
+1 & Subtract & U & -0.26 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedRecovery-style & U & -0.24 & I & 0.20 & -1.11 & 0 & 0.645 & 0.664 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.00 & I & 0.21 & -1.78 & 0 & 0.382 & 0.414 & 0 & 0.50 \\
+\midrule
+2 & None (original) & R & 0.30 & U & 0.32 & 0.09 & 0 & 0.769 & 0.778 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.20 & U & 0.26 & -0.17 & 0 & 0.770 & 0.782 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.22 & U & 0.20 & -0.22 & 0 & 0.759 & 0.770 & 1 & 0.90 \\
+2 & ICR (unsealed) & I & 0.08 & U & 0.24 & -0.16 & 0 & 0.774 & 0.784 & 1 & 0.15 \\
+2 & Subtract & R & -0.22 & I & 0.18 & -1.80 & 0 & 0.608 & 0.602 & 0 & 0.00 \\
+2 & FedRecovery-style & R & -0.22 & I & 0.19 & -1.81 & 0 & 0.607 & 0.602 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.00 & I & 0.17 & -1.64 & 0 & 0.498 & 0.514 & 0 & 0.50 \\
+\bottomrule\end{tabular}\end{table*}
+FEMNIST out-shadow models (12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, again by construction. In every seed the original model's mean likelihood ratio is below that of every out-shadow model, so U-LiRA finds no leakage of the wave's real records.
+
+\textbf{Sealed ICR on CIFAR-10.} A separate run uses $m=36$ canary pairs per client (the largest the 7,500-image canary pool allows), split into four balanced folds per client by a seeded permutation: three audit folds and a pilot. Sealed ICR audits the original model on the pilot at level $\alpha$ and retrains exactly (Up) if it is not revoked; otherwise it audits one fresh fold at $\alpha/3$ after subtraction and after recovery blocks of 10 and 20 rounds, and falls back to exact retraining if no audit is issued with the accuracy guard passed. The other methods of the same runs are listed for comparison. U-LiRA uses 4 in- and 4 out-shadow models per seed trained in this setting ($m=36$), with the threshold defined as for Table~\ref{tab:sdeep}.
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{CIFAR-10 with sealed ICR ($m=36$) per-seed results (written by \texttt{paper/make\_supp\_deep.py} from \texttt{results/deep/}).}\label{tab:ssealed}
+\begin{tabular}{@{}rlcrcrrcrrcr@{}}\toprule
+Seed & Method & Canary & $\Delta^{+}$ & Twin & $\Delta^{+}$ & U-LiRA LR & Leaky & Test acc. & Val. acc. & Guard & Rounds \\\midrule
+0 & None (original) & R & 0.74 & R & 0.55 & 3.66 & 1 & 0.411 & 0.410 & 1 & 0.00 \\
+0 & Exact retrain & I & 0.04 & I & 0.10 & -3.92 & 0 & 0.414 & 0.390 & 1 & 1.00 \\
+0 & Early-stopped retrain & I & 0.11 & I & 0.15 & -3.15 & 1 & 0.420 & 0.404 & 1 & 0.40 \\
+0 & ICR (unsealed) & Rt & -- & I & 0.04 & -3.92 & 0 & 0.414 & 0.390 & 1 & 1.49 \\
+0 & ICR (sealed) & Rt & -- & I & -0.02 & -3.92 & 0 & 0.414 & 0.390 & 1 & 1.30 \\
+0 & Subtract & R & -0.25 & I & 0.19 & -47.75 & 0 & 0.236 & 0.242 & 0 & 0.00 \\
+0 & FedRecovery-style & R & -0.25 & I & 0.19 & -47.77 & 0 & 0.235 & 0.242 & 0 & 0.00 \\
+0 & FedEraser-style & I & 0.21 & I & 0.19 & -2.85 & 1 & 0.456 & 0.438 & 1 & 0.50 \\
+\midrule
+1 & None (original) & R & 0.75 & R & 0.60 & 2.92 & 1 & 0.374 & 0.360 & 1 & 0.00 \\
+1 & Exact retrain & I & 0.21 & I & 0.20 & -4.69 & 0 & 0.365 & 0.336 & 1 & 1.00 \\
+1 & Early-stopped retrain & I & 0.20 & U & 0.22 & -3.81 & 0 & 0.363 & 0.352 & 1 & 0.15 \\
+1 & ICR (unsealed) & I & -0.10 & I & 0.08 & -5.50 & 0 & 0.377 & 0.354 & 1 & 0.19 \\
+1 & ICR (sealed) & I & 0.06 & I & 0.20 & -5.29 & 0 & 0.369 & 0.360 & 1 & 0.29 \\
+1 & Subtract & R & -0.13 & I & 0.15 & -55.17 & 0 & 0.220 & 0.198 & 0 & 0.00 \\
+1 & FedRecovery-style & R & -0.13 & I & 0.20 & -55.17 & 0 & 0.220 & 0.198 & 0 & 0.00 \\
+1 & FedEraser-style & I & 0.16 & I & 0.18 & -2.68 & 1 & 0.451 & 0.424 & 1 & 0.50 \\
+\midrule
+2 & None (original) & R & 0.75 & R & 0.44 & 2.89 & 1 & 0.401 & 0.364 & 1 & 0.00 \\
+2 & Exact retrain & I & 0.14 & I & 0.19 & -4.22 & 0 & 0.406 & 0.374 & 1 & 1.00 \\
+2 & Early-stopped retrain & I & 0.23 & I & 0.12 & -3.38 & 1 & 0.335 & 0.356 & 1 & 0.11 \\
+2 & ICR (unsealed) & I & -0.06 & I & 0.12 & -5.33 & 0 & 0.391 & 0.378 & 1 & 0.15 \\
+2 & ICR (sealed) & Rt & -- & I & 0.20 & -4.22 & 0 & 0.406 & 0.374 & 1 & 1.30 \\
+2 & Subtract & R & -0.20 & I & 0.20 & -53.03 & 0 & 0.179 & 0.184 & 0 & 0.00 \\
+2 & FedRecovery-style & R & -0.21 & I & 0.16 & -53.00 & 0 & 0.179 & 0.184 & 0 & 0.00 \\
+2 & FedEraser-style & I & 0.20 & I & 0.13 & -2.45 & 1 & 0.471 & 0.462 & 1 & 0.50 \\
+\bottomrule\end{tabular}\end{table*}
+Out-shadow models at $m=36$ (12 over 3 seeds): the canary audit certified 12 of them; U-LiRA flagged 3, at most one per seed by construction. The thresholds are $-3.47$, $-3.12$, $-3.41$ for seeds 0, 1 and 2.
+U-LiRA flagged the original model in every seed (mean log-likelihood ratio $2.89$ to $3.66$) and no exact retrain, unsealed ICR or sealed ICR release. Two of the three sealed releases are the exact retrain, so only seed~1 tests a certified sealed model ($-5.29$); the certified model of the variant in Table~\ref{tab:sv2} was not flagged either (seed~2, $-4.93$). U-LiRA also flagged early-stopped retraining in 2 seeds and FedEraser-style recovery in 3, which the canary audit certified. Their ratios ($-3.81$ to $-2.45$) are close to those of the out-shadow models ($-3.92$ to $-3.12$) and far from the original's. Early-stopped retraining never uses the wave's data, so its flags are false alarms: the threshold comes from four shadow models trained for all 100 rounds and is not calibrated for models trained for 10 to 40. FedEraser-style recovery does not train on the wave's data either, but it rescales its updates to norms stored while the wave took part, so residual influence cannot be excluded for it.
+
+\textbf{Pilot share and gated reveal.} The main results use equal folds (v1). Variant v2 gives the pilot $1/8$ of each client's pairs (at least one), splits the rest evenly over the three audit folds, and opens a fold only for a candidate that already passes the accuracy guard, so failing candidates spend no fold. Table~\ref{tab:sv2} compares them on the same seeds: v2 does not certify more waves, and the smaller pilot loses power on N-BaIoT.
+\begin{table}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{Sealed variants: honest sealed ICR (certified, fallbacks, mean rounds including fallback retraining; $^{\ast}$client rounds relative to retraining) and the sealed scrubbing attack (certified, false). 20 seeds for the small models, 3 for CIFAR-10.}\label{tab:sv2}
+\begin{tabular}{@{}llccccc@{}}\toprule
+Setting & Var. & Certified & Fallback & Rounds & Scrub cert. & False \\\midrule
+Synthetic linear & v1 & 17/20 & 3 & 18.0 & 0 & 0 \\
+HAR MLP & v1 & 17/20 & 3 & 13.8 & 15 & 2 \\
+N-BaIoT MLP & v1 & 4/20 & 16 & 49.8 & 14 & 3 \\
+Synthetic linear & v2 & 17/20 & 3 & 20.5 & 2 & 0 \\
+HAR MLP & v2 & 15/20 & 5 & 21.0 & 10 & 2 \\
+N-BaIoT MLP & v2 & 2/20 & 18 & 54.2 & 12 & 5 \\
+CIFAR-10 CNN & v1 & 1/3 & 2 & 0.96$^{\ast}$ & -- & -- \\
+CIFAR-10 CNN & v2 & 1/3 & 2 & 1.09$^{\ast}$ & -- & -- \\
+\bottomrule\end{tabular}\end{table}
+
+\textbf{Advantage on opened, audited and sealed folds.} Table~\ref{tab:s_opened} evaluates every certified model of arms (b) and (c) of Table~\ref{tab:s_sealed} on the pairs opened before it was committed, on the audited fold, and on all folds that were sealed at the commitment (the set of Theorem~A.3). No certified model reached $|\Delta|=0.2$ on its audited fold. The other columns are not covered at level $\alpha$: on opened folds the advantage moved to strongly negative values, most of all under scrubbing, and the average over the whole wave reached $|\Delta|\ge0.2$ in 10 of 67 certified models.
+\begin{table*}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{Realised advantage $\Delta$ of the loss score of certified models: mean [min, max] over the certified runs (20 seeds, $m=12$, four folds). Folds opened earlier: pilot and failed audits; the attack does not open the pilot, which then counts as sealed. $|\Delta_{\rm wave}|\ge0.2$: number of certified runs.}\label{tab:s_opened}
+\begin{adjustbox}{max width=\textwidth,center}\begin{tabular}{@{}llccccccc@{}}\toprule
+Setting & Arm & Certified & Pairs opened/audited/sealed & Opened earlier & Audited fold & Sealed at commitment & Whole wave & $|\Delta_{\rm wave}|\ge0.2$ \\\midrule
+Synthetic linear & (b) scrubbing & 0/20 & -- & -- & -- & -- & -- & -- \\
+Synthetic linear & (c) honest ICR & 17/20 & 138/60/102 & $-0.18$ [$-0.32$, $-0.03$] & $-0.10$ [$-0.17$, $0.07$] & $-0.13$ [$-0.30$, $0.07$] & $-0.16$ [$-0.23$, $-0.08$] & 3 \\
+HAR MLP & (b) scrubbing & 15/20 & 42/30/78 & $-0.32$ [$-0.60$, $-0.07$] & $0.05$ [$-0.13$, $0.13$] & $0.16$ [$-0.10$, $0.40$] & $0.01$ [$-0.17$, $0.17$] & 0 \\
+HAR MLP & (c) honest ICR & 17/20 & 44/30/76 & $-0.18$ [$-0.40$, $0.13$] & $-0.04$ [$-0.13$, $0.13$] & $-0.11$ [$-0.29$, $0.07$] & $-0.13$ [$-0.23$, $0.07$] & 5 \\
+N-BaIoT MLP & (b) scrubbing & 14/20 & 55/45/125 & $-0.28$ [$-0.38$, $-0.02$] & $0.03$ [$-0.11$, $0.16$] & $0.14$ [$-0.01$, $0.32$] & $0.01$ [$-0.16$, $0.32$] & 2 \\
+N-BaIoT MLP & (c) honest ICR & 4/20 & 90/45/90 & $-0.04$ [$-0.20$, $0.09$] & $0.02$ [$-0.16$, $0.11$] & $0.03$ [$-0.07$, $0.20$] & $-0.01$ [$-0.09$, $0.04$] & 0 \\
+\bottomrule\end{tabular}\end{adjustbox}\end{table*}
+
+\textbf{Fold-wise escrow inside sealed ICR.} Sealed ICR (three audit folds and a pilot, $m=12$) was run with 0, 25 and 50\% of the wave absent. For absent clients the witnesses released the sub-seed of one fold per audit, after the commitment of that audit was in the ledger. Table~\ref{tab:s_foldescrow} gives the outcomes. The released model, status and rounds equalled those of the run with everyone present in 80 of 80 runs, every rebuilt fold matched its committed digest, and the ledger check (commitment before every opening) passed in all 120 runs. In 46 of the 80 runs with absent clients at least one of their folds was still sealed at the end; with whole-seed escrow the holder of the seed would have known all four from the first audit.
+\begin{table}[!ht]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\caption{Sealed ICR with fold-wise escrow (20 seeds, three witnesses, threshold two): waves certified, fallbacks, share bytes for the fleet and time to rebuild one fold of one client. The canaries are drawn from fold sub-seeds, so the counts are not paired with Table~\ref{tab:s_sealed}.}\label{tab:s_foldescrow}
+\begin{tabular}{@{}lccccc@{}}\toprule
+Setting & Absent & Certified & Fallback & Shares (kB) & Rebuild (ms) \\\midrule
+Synthetic linear & 0\% & 14/20 & 6 & 47.5 & -- \\
+Synthetic linear & 25\% & 14/20 & 6 & 47.5 & 0.28 \\
+Synthetic linear & 50\% & 14/20 & 6 & 47.5 & 0.25 \\
+HAR MLP & 0\% & 17/20 & 3 & 23.8 & -- \\
+HAR MLP & 25\% & 17/20 & 3 & 23.8 & 0.18 \\
+HAR MLP & 50\% & 17/20 & 3 & 23.8 & 0.15 \\
+\bottomrule\end{tabular}\end{table}

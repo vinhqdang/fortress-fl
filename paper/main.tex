@@ -1,0 +1,312 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{tikz}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newcommand{\ours}{FORTRESS-FL}
+\newcommand{\st}[1]{\textup{\textsc{#1}}}
+
+\begin{document}
+
+\title{Certified Federated Unlearning for IoT: Ledger-Anchored Revocation with Sealed, Anytime-Valid Forgetting Audits}
+
+\author{Quang-Vinh Dang%
+\thanks{Q.-V. Dang is with British University Vietnam, Hung Yen, Vietnam. E-mail: vinh.dq4@buv.edu.vn.}%
+}
+
+\maketitle
+
+\begin{abstract}
+A device's influence stays in a federated IoT model after it leaves, and consent withdrawal, decommissioning and poisoning call for its removal with checkable evidence. We add an unlearning and governance layer to FORTRESS-FL whose acceptance test is a sealed audit, with a witness-anchored ledger, per-round checkpoints, a consent registry and signed certificates. Clients plant paired canaries in secretly assigned folds; every candidate model is committed before a fresh fold is opened, and an anytime-valid e-process certifies the canary advantage on that fold with stated error even when recovery adapts to earlier audits. A sampling bound extends the certificate to the folds still sealed, and folds already opened are evaluated directly. Seeds are Shamir-shared per fold so absent devices can be audited without disclosing sealed folds. On synthetic, smartphone-sensor and IoT botnet data, 3 of 180 exactly retrained models were wrongly flagged, sealing cut false certificates under an adaptive scrubbing operator from 37 to 5 of 60 waves, and escrow restored certification with half a wave absent. Incremental certified recovery (ICR) recovers in growing blocks under this audit and falls back to exact retraining. On a CIFAR-10 CNN whose records leak, U-LiRA membership inference flagged the un-unlearned model and none released by ICR, unsealed or sealed. Unsealed targeted ICR was cheaper than early-stopped retraining in four of five settings (by 49--80\%); sealing costs canaries and rounds, and on CIFAR-10 sealed ICR was certified in one seed of three, unsealed in two. The certificate bounds canary advantage, not parameter erasure.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Federated unlearning, model governance, provenance, anytime-valid inference, secret sharing, Internet of Things.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{F}{ederated} learning lets IoT devices train a shared model without exporting raw data~\cite{mcmahan2017}, but a device's data keeps influencing the global model after the device has left. Data protection law gives owners a right to erasure~\cite{gdpr}, devices are decommissioned or change owner, and poisoned contributions are discovered after the fact. Retraining for every request costs the fleet its original training energy and radio traffic.
+
+Federated unlearning removes a client's influence without full retraining~\cite{liu2021federaser,halimi2022,wu2022kd,cao2023fedrecover,zhang2023fedrecovery,fraboni2024sifu,liu2024survey,romandini2024}. Two problems remain for deployment. First, the operator has to \emph{show} that the influence is gone, to a third party and without a retrained reference model. Existing federated checks plant backdoor markers~\cite{gao2024verifi,sommer2022athena}, use fingerprints without a stated error rate~\cite{goswami2026}, or log requests on a blockchain~\cite{zuo2024,blockful2024}. Second, the check must survive an operator who sees it: if the audit reveals its probes and the operator may then continue, it can target the probes instead of the data.
+
+We build on the \ours{} robust aggregation pipeline~\cite{dang2026fortress} and the paired-canary verifier VOUCH~\cite{dang2026vouch}, and contribute:
+\begin{enumerate}
+\item \textbf{A sealed federated audit protocol.} Clients plant paired ghost canaries and split them into secretly assigned folds committed in the ledger; every candidate model is committed before a fresh fold is opened, so an operator that adapts to earlier audits cannot target the pairs of the next one (Theorem~\ref{thm:sealed}). Fold seeds are Shamir-shared with the ledger witnesses and released one fold at a time, so that offline, decommissioned or uncooperative devices can still be audited.
+\item \textbf{Incremental certified recovery (ICR)} with targeted variants, growing blocks and an exact-retraining fallback, released only through the sealed audit; it costs at most $R_{\max}+T$ rounds.
+\item \textbf{A stated meaning for the certificate.} It bounds the canary advantage, averaged over the wave's clients, on the audited fold and, by sampling, on the folds still sealed; folds opened earlier are evaluated directly. A per-client alarm detects partial unlearning, which needs $m\ge\log_2(W/\alpha)$ pairs per client.
+\item \textbf{Evaluation} with 20 seeds on a synthetic fleet, UCI HAR and N-BaIoT, and on CNNs for CIFAR-10, where real records leak, and FEMNIST~\cite{caldas2018leaf}, checked against U-LiRA~\cite{hayes2025ulira}; against four recovery baselines and an Athena-style verifier; under three attacks; with energy for four radios from published measurements.
+\end{enumerate}
+
+\textbf{Relation to \ours{} and VOUCH.} \ours{}~\cite{dang2026fortress} is a training-time system (commitments, spectral Byzantine detection, reputation weighting, noise) with no removal, per-round state or audit. VOUCH~\cite{dang2026vouch} certifies a single centralised model against a forget set with paired canaries and e-processes. We reuse its coverage theorem, restated with proof in Appendix~A of the Supplement. The checkpoints, the ledger with consent registry and witnesses, the federated canary protocol with sealed folds and escrow, ICR and its adaptive validity, the per-client alarm, the cost model and the experiments are new (Table~S1; ablation in Section~\ref{sec:abl}).
+
+\section{Related Work}
+\textbf{Federated unlearning.} FedEraser rebuilds the model from stored updates with periodic calibration~\cite{liu2021federaser}; FedRecover estimates the retained clients' updates with an L-BFGS Hessian approximation and exact correction rounds~\cite{cao2023fedrecover}; FedRecovery removes weighted gradient residuals and adds noise~\cite{zhang2023fedrecovery}; SIFU rolls back to the last iterate whose bounded sensitivity to the client is below a threshold and adds noise~\cite{fraboni2024sifu}. Others use distillation~\cite{wu2022kd}, local unlearning by the departing client~\cite{halimi2022}, secure computation~\cite{certified2024} or on-device teachers~\cite{fedquit2024}. Exact approaches isolate data in shards~\cite{bourtoule2021}. Surveys~\cite{liu2024survey,romandini2024} note that verification is the least developed part.
+
+\textbf{Verifying unlearning.} Athena backdoors part of the data and tests the drop of the trigger's success rate~\cite{sommer2022athena}; VeriFi uses markers in the federated setting~\cite{gao2024verifi}. Both need the trigger to implant and change the training data. Membership inference~\cite{shokri2017,yeom2018} with per-example likelihood ratios (LiRA~\cite{carlini2022lira}) and its unlearning variant U-LiRA~\cite{hayes2025ulira} measures real-record leakage but needs many shadow models and gives no certificate. Cryptographic proofs of unlearning~\cite{eisenhofer2025} are too costly for devices, and certified removal holds for specific algorithms and convex models~\cite{guo2020}. Canaries come from the memorisation literature~\cite{carlini2019}; e-processes give tests valid at any stopping time~\cite{ramdas2023,ramdas2024}.
+
+\textbf{Provenance.} Blockchain designs record unlearning requests~\cite{zuo2024} or restructure chained models~\cite{blockful2024}. We use a lightweight hash chain with Merkle proofs~\cite{merkle1980,merkle1987} anchored at witnesses, and couple it to the statistical audit.
+
+\section{Problem and Threat Model}\label{sec:threat}
+$N$ clients with local data $\mathcal D_c$ train $\theta\in\mathbb R^d$ for $T$ rounds of robust aggregation; in each round a client participates with probability $p$. A \emph{revocation wave} $\mathcal W$ of $W$ clients withdraws consent (or is found poisoned). The operator must release $\theta_u$ without their influence and evidence a third party can check. The operator is \emph{cost-cutting but accountable}: it follows the protocol's interfaces (it commits models and opens what the ledger demands) but may choose any computation between them to save cost, including adapting to audit outcomes and to revealed canaries. Clients may be Byzantine during training and are not trusted to report forgetting. What is certified is the advantage a declared class of scores extracts from the wave's canaries on the released model (Section~\ref{sec:disc}); erasure in parameter space is not claimed. Table~\ref{tab:threat} lists the adversaries, defences, measurements and boundaries.
+
+\begin{table*}[t]
+\centering
+\caption{Threat model: adversary capability, goal, defence, measured outcome and security boundary.}\label{tab:threat}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{3.0cm}p{2.6cm}p{3.6cm}p{3.6cm}p{4.45cm}@{}}
+\toprule
+Adversary and capability & Goal & Defence & Measured (Section) & Boundary (not covered) \\
+\midrule
+Operator rewrites and re-links its own ledger & hide a client's participation & witness anchoring every $a$ records, Ed25519 heads and certificates & chain alone: 0\% of rewrites caught; witnesses: 92, 89, 73, 2\% (anchor every 5, 10, 20, 60) & rewrites after the last anchor; collusion with all witnesses \\
+Operator filters canary-like records before training & pass without unlearning & indistinguishable twins (crossover, real-record), power check & removes 51--61\% of Gaussian canaries; un-unlearned model then certified in 1 and 9 of 20 waves & a detector that separates canaries from data breaks the canary--data link \\
+Operator adapts recovery to revealed pairs (scrub) & pass with residual influence on real data & commit-before-reveal, sealed folds (Thm.~\ref{thm:sealed}) & false certificates 37 of 60 waves unsealed, 5 of 60 sealed & scrubbing that generalises to the unrevealed canaries is bounded only for canaries, not for real records \\
+Operator unlearns only part of a wave & pass on the cohort average & cohort-average statement; per-client alarm at $\alpha/W$ & 1 of 10 kept: pooled certificate 95--100\%; alarm 70\% ($m{=}24$), 85\% ($m{=}48$) & needs $m\ge\log_2(W/\alpha)$ pairs per client (Prop.~A.5, Supp.) \\
+Revoking clients open a favourable subset & certificate by selective disclosure & strict reveal rule (unopened pairs scored extreme) & certified 12--20 of 20 with drop, 0 of 20 strict (Gaussian) & a client that refuses to open blocks its wave (denial of service) \\
+Client offline, decommissioned or poisoned & no certificate possible / denial of service & Shamir seed escrow, $u$ of $\ell$ witnesses regenerate the pairs & 25--50\% absent: 0 of 20 strict, 17--19 of 20 with escrow & $u$ colluding witnesses learn the coins of escrowed pairs \\
+Operator predicts the reveal order & bias the e-process & order from a public beacon or a salt committed before audit & calibration (Sec.~\ref{sec:cal}) & order known before the model commitment \\
+Byzantine clients during training & poison the model & spectral detection, reputation weights (FORTRESS-FL) & inherited; retraining and subtraction with 12 Byzantine clients (Supp.) & guarantees of the training-time aggregator \\
+Server compromise & invert stored updates & store cumulative contributions, encrypt at rest & storage (Sec.~\ref{sec:disc}) & incompatible with secure aggregation \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{System}
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize,>=latex,
+  box/.style={draw,rounded corners=2pt,align=center,inner sep=2.5pt,minimum height=0.9cm},
+  lab/.style={font=\tiny,align=center,inner sep=1pt}]
+\node[box,minimum width=1.6cm] (dev) at (-0.5,0) {IoT clients\\canary pairs\\(sealed folds)};
+\node[box,minimum width=2.3cm] (srv) at (3.1,0) {Server\\robust aggregation\\checkpoints, updates};
+\node[box,minimum width=1.6cm] (led) at (6.4,0) {Ledger\\hash chain, Merkle,\\consent, audits};
+\node[box,minimum width=1.6cm] (wit) at (6.4,-2.0) {Witnesses\\anchored heads,\\escrow shares};
+\node[box,minimum width=2.3cm] (rec) at (3.1,-2.0) {Recovery (ICR)\\subtract, blocks,\\fallback retrain};
+\node[box,minimum width=1.6cm] (ver) at (-0.5,-2.0) {Verifier\\e-process,\\certificate};
+\draw[->] (dev) -- node[lab,above]{committed\\updates} (srv);
+\draw[->] (srv) -- node[lab,above]{round\\records} (led);
+\draw[->] (led) -- node[lab,right]{signed head\\every $a$ records} (wit);
+\draw[->] (srv) -- node[lab,right]{revocation\\wave $\mathcal W$} (rec);
+\draw[->] ([yshift=2.5pt]rec.west) -- node[lab,above]{(1) $h(\theta)$} ([yshift=2.5pt]ver.east);
+\draw[->,dashed] ([yshift=-2.5pt]ver.east) -- node[lab,below]{(3) result} ([yshift=-2.5pt]rec.west);
+\draw[->] (dev) -- node[lab,left]{(2) open\\one fold} (ver);
+\draw[->] (wit.south west) to[bend left=14] node[lab,below]{(2') fold seeds of absent clients} (ver.south east);
+\end{tikzpicture}}
+\caption{Architecture. Training follows FORTRESS-FL and appends one ledger record per round; clients share one seed per canary fold with the witnesses. Recovery commits each candidate model before the verifier opens a fresh sealed fold; for absent clients the witnesses then release the seed of that fold only. Commitments and audit outcomes are ledger records, and the released model carries a signed certificate bound to the ledger head.}\label{fig:arch}
+\end{figure}
+
+\subsection{Training, provenance and storage}
+Training follows \ours{} (Fig.~\ref{fig:arch}): each client commits to its clipped update, the server verifies openings, flags a Byzantine group by gated spectral clustering, aggregates the rest with reputation weights and updates reputations~\cite{blanchard2017}. Commitments are Pedersen commitments over the secp256k1 curve~\cite{pedersen1991,sec2} (128-bit security, 33-byte compressed points): $C=xG+rH$ with $x=\mathrm{SHA\text{-}256}(\text{float32 update})\bmod n$ and $H$ hashed to the curve from a fixed tag, so nobody knows $\log_G H$. After each round the ledger appends the round index, participants, the Merkle root over $\mathrm{SHA\text{-}256}(\text{client}\,\|\,\mathrm{SHA\text{-}256}(\text{update}))$, the weights, the flagged clients and the model hash, chained to its predecessor; the server stores the model and reputation checkpoint. Every $a$ records the operator signs the head with Ed25519~\cite{bernstein2012ed25519} and sends it to $\ell$ witnesses, so a re-linked rewrite before the last anchor disagrees with their copies.
+
+\emph{Stored updates.} Subtraction-based operators need each wave client's contribution. Storing every round's update costs $T\,pN\,d$ floats and exposes updates to gradient inversion~\cite{zhu2019dlg}. Since the operators only use $\sum_t w_{c,t}\tilde g_{c,t}$ per client, the server can instead keep one cumulative contribution vector per client ($N d$ floats, encrypted at rest), which is exact for subtraction, though not for FedRecover-style correction or for the entanglement ranking of targeted ICR, which need per-round updates. Per-round storage of individual updates is incompatible with secure aggregation~\cite{bonawitz2017secagg}; with it, only rollback and retraining remain.
+
+\subsection{Operators and cost model}\label{sec:ops}
+For a wave $\mathcal W$: \emph{retrain} on the retained clients; \emph{early-stopped retrain} (stop at the first block of 5 rounds whose validation accuracy is within 0.5 points of the pre-unlearning model); \emph{rollback} to the checkpoint before the wave's first participation; \emph{subtract} ($\theta_T+\eta\sum_t\sum_{c\in\mathcal W}w_{c,t}\tilde g_{c,t}$); \emph{subtract+$R$} ($R$ fresh rounds after subtraction); \emph{replay}; and \emph{sharded} retraining. Under independent participation rollback saves almost no rounds, unless devices enrol over time.
+
+\textbf{Cost model.} A client round with $n_c$ records costs $6\,d\,n_c$ FLOPs for an MLP or CNN ($4d$ per record for the linear model), uploads $4d+33$ bytes and downloads $4d$ bytes; the canary reveal ($2m$ records per revoked client) is charged to every policy that needs a certificate, retraining included. Energy is $e_{\rm flop}\cdot\text{FLOPs}+e_{\rm bit}\cdot 8\cdot\text{bytes}$, with radio and processor figures taken from published measurements, not measured by us (Table~\ref{tab:radio}): $e_{\rm flop}=0.6$~nJ/FLOP (Raspberry Pi~4 and Jetson Nano CPUs; 0.14 with an accelerator, 0.85 at the high end~\cite{baller2021deepedgebench}) and $e_{\rm bit}$ of 30~nJ (ESP32 Wi-Fi~\cite{esp32ds}), 0.43~$\mu$J (BLE~\cite{esp32ds,siekkinen2012ble}), 5.7~$\mu$J (NB-IoT~\cite{sorensen2022battery}) and 52~$\mu$J (LoRa SF7~\cite{sx1276ds}). We report fleet energy, the worst single device and server storage.
+
+\subsection{Paired canaries, sealed folds and escrow}\label{sec:canary}
+Before training, client $c$ derives $m$ twin pairs of exchangeable records from a secret seed $\sigma_c$ (mislabelled real images for the CNN; Gaussian or crossover records for the small models; real-record twins as an option), flips a fair coin per pair to choose the in-twin, trains on the in-twin only, and keeps the ghost. It splits its pairs into $F$ folds of fixed sizes, uniformly at random and independently of other clients, and publishes in the ledger a digest of the manifest and one per fold. For the released model $\theta$ and each declared score $s$ (loss and signed margin), the sign $Z_i^s=\mathbf 1\{s(\theta,\text{in}_i)>s(\theta,\text{ghost}_i)\}$ of pair $i$ is a fair coin if $\theta$ carries no influence of the in-twin. The \emph{realised advantage} on a cohort $\mathcal C$ is $\Delta^s(\theta,\mathcal C)=\frac2{|\mathcal C|}\sum_{i\in\mathcal C}Z_i^s-1$. Revealing pairs in an order drawn independently of the signs (a public beacon, or a salt committed before the audit), betting e-processes~\cite{ramdas2023,dang2026vouch} give a certificate \st{issued} once evidence that $|\Delta^s|<\epsilon$ for every declared score is conclusive at level $\alpha$, an alarm \st{revoked}, or \st{undetermined}. Appendix~A states the e-process and proves:
+
+\begin{theorem}[coverage, after~\cite{dang2026vouch}]\label{thm:cov}
+For a fixed model and cohort with $|\Delta^s|\ge\epsilon$ for some declared score, the certificate is issued with probability at most $\alpha$ over the reveal order and tie coins, for any betting strategy and stopping rule. The model may depend on the coins arbitrarily.
+\end{theorem}
+
+\emph{Strict reveal and escrow.} An unopened pair of an opened fold is scored as extreme, so withholding cannot buy a certificate~\cite{dang2026vouch}. To keep absent clients from blocking their wave, each client draws every fold from its own sub-seed, a hash of $\sigma_c$ and the fold number, and gives each of the $\ell$ witnesses a Shamir share~\cite{shamir1979} of every sub-seed over $\mathbb F_{2^{521}-1}$. A witness releases its share for fold $k$ only after the operator's commitment for audit $k$ is in the ledger; any $u$ shares regenerate that fold, and its digest checks the result. The verifier thus never holds a sealed fold; we assume that fewer than $u$ witnesses collude with the operator (Appendix~A.4). Canaries that depend on private data need the keys of a manifest encrypted per fold instead; we tested escrow with Gaussian canaries.
+
+\emph{Status semantics.} \st{issued}: release with a signed certificate. \st{revoked}: the wave's influence is detected; continue recovery. \st{undetermined}: continue recovery, or fall back. \st{unpowered}: the pilot fold did not flag the model \emph{before} unlearning, so the canaries were not memorised and any certificate would be vacuous; sealed ICR then retrains exactly (Algorithm~\ref{alg:icr}), the unsealed variant of Section~\ref{sec:cost} releases its model with this label and no forgetting claim, and in both cases the operator should raise $m$ for later waves. \st{retrained}: the exact retrain is released, without an audit claim because exact retraining needs none.
+
+\subsection{Incremental certified recovery}\label{sec:icr-method}
+Algorithm~\ref{alg:icr} subtracts the wave's stored contributions and recovers on the same model in blocks of growing length $B,2B,4B,\dots$, committing each candidate model in the ledger before opening the next fold, and stops at the first certificate that passes an accuracy guard. The guard compares validation accuracy with the pre-unlearning model, $\mathrm{acc}(\theta)\ge\mathrm{acc}_{\rm ref}-\tau$; if the revoked clients raised that accuracy, the guard can reject a correct model, and the fallback then retrains, so the guard costs rounds but never releases a wrong certificate. Targeted ICR recovers only with the top-$q$ retained clients ranked by the mean cosine similarity of their logged updates to the wave's, $e_c=\frac1{|\mathcal T_c|}\sum_{t\in\mathcal T_c}\cos(g_{c,t},\bar g_{\mathcal W,t})$, computed from the stored updates before subtraction.
+
+\begin{algorithm}[t]
+\caption{Sealed incremental certified recovery}\label{alg:icr}
+\small
+\begin{algorithmic}[1]
+\Require model $\theta_T$, wave $\mathcal W$, sealed folds $\mathcal C_1,\dots,\mathcal C_{F-1}$ and pilot fold $\mathcal C_F$ of the wave's pairs, tolerance $\epsilon$, level $\alpha$, first block $B$, cap $R_{\max}$, accuracy margin $\tau$, retained clients $\mathcal A$ (all, or the top-$q$ by entanglement)
+\State commit $h(\theta_T)$; open pilot $\mathcal C_F$
+\If{the verifier does not flag $\theta_T$ on $\mathcal C_F$} \State \Return \textsc{Retrain}$(\mathcal A_{\rm all})$, \textsc{retrained} (unpowered) \EndIf
+\State $\theta\gets$ \textsc{Subtract}$(\theta_T,\mathcal W)$; $r\gets 0$
+\For{$k=1,\dots,F-1$}
+  \State append \texttt{audit\_commit}$(\mathcal W,k,h(\theta))$ to the ledger
+  \State open fold $\mathcal C_k$; $s\gets$ \textsc{Verify}$(\theta,\mathcal C_k,\epsilon,\alpha/(F-1))$; log result
+  \If{$s=$ \textsc{issued} \textbf{and} $\mathrm{acc}(\theta)\ge \mathrm{acc}_{\rm ref}-\tau$}
+     \State \Return $\theta$, \textsc{issued}
+  \EndIf
+  \If{$r\ge R_{\max}$} \textbf{break} \EndIf
+  \State $b\gets\min(B\,2^{k-1},R_{\max}-r)$; $\theta\gets$ \textsc{Recover}$(\theta,\mathcal A,b)$; $r\gets r+b$
+\EndFor
+\State \Return \textsc{Retrain}$(\mathcal A_{\rm all})$, \textsc{retrained} \Comment{fallback: exact, $\le R_{\max}+T$ rounds}
+\end{algorithmic}
+\end{algorithm}
+
+\begin{theorem}[adaptive validity of sealed ICR]\label{thm:sealed}
+Let $\mathcal F_{k-1}$ be everything the operator has seen before the $k$-th commitment, including the opened folds (both twins and the coin of each pair) and earlier outcomes, and let $\theta_k$ be any $\mathcal F_{k-1}$-measurable model committed before fold $k$ is opened. With levels $\alpha_k$ summing to at most $\alpha$: (i) the probability that ICR releases as \st{issued} a model with $|\Delta^s(\theta_k,\mathcal C_k)|\ge\epsilon$ is at most $\alpha$; (ii) let $\mathcal U_k$ be the pairs in folds still sealed when $\theta_k$ is committed, and let the labels be uniform \emph{within each client}, independent across clients and hidden until opened, with fold $k$ taking the same fraction of every client's sealed pairs; then for every $s$ and $\gamma>0$, $\Pr[\theta_k\ \st{issued}\wedge\Delta^s(\theta_k,\mathcal U_k)\ge\epsilon+\gamma]\le\alpha_k+e^{-n_k\gamma^2/2}$, $n_k=|\mathcal C_k|$.
+\end{theorem}
+\begin{proof}[Proof sketch]
+(i) Conditionally on $\mathcal F_{k-1}$ and $\theta_k$, the reveal order of audit $k$ is fresh, so Theorem~\ref{thm:cov} applies at level $\alpha_k$; a union bound over $k$ follows. (ii) Given the operator's view, $\mathcal C_k$ contains a uniform sample of each client's sealed pairs, drawn after $\theta_k$ is fixed; Hoeffding's bound for sampling without replacement~\cite{hoeffding1963,serfling1974} holds per client and multiplies across clients, with the same exponent as a simple random fold (Appendix~A.3).
+\end{proof}
+
+Part (ii) is what sealing adds: without it, the operator can scrub the revealed canaries and pass on the same canaries. Equal fractions hold in our canary experiments, where all clients have the same $m$; otherwise the average is fold-weighted (Appendix~A.3). For folds opened \emph{before} $\theta_k$ was committed (the pilot and failed audits) the verifier knows the pairs, so it computes their advantage on $\theta_k$ exactly and reports it; with (ii) this bounds the wave average (Corollary~A.4).
+
+\emph{Cohort average and per-client alarm.} Because $\Delta=\sum_{c}(n_c/n)\Delta_c$, these bounds are on averages over clients; $j$ un-unlearned clients of $W$ dilute to about $(j/W)\Delta_{\rm full}$. A per-client sign e-process at level $\alpha/W$ flags any client with advantage; it cannot fire with fewer than $\log_2(W/\alpha)$ pairs (9 for $W=20$; Proposition~A.5).
+
+\emph{Choice of $\epsilon$.} An unlearning that is $\epsilon_c$-indistinguishable between the two values of a pair's coin has $\mathbb E\Delta^s\le\tanh(\epsilon_c/2)$, and over $n$ pairs the realised $\Delta^s$ exceeds this by $\gamma$ with probability at most $e^{-n\gamma^2/2}$ (Proposition~A.6). So $\epsilon=0.2$ corresponds to $\epsilon_c\approx0.41$, or to $\epsilon_{\rm r}\approx0.20$ measured against the retrained model; this gives the tolerance a scale and is not implied by a certificate. Under exact retraining $\Delta^s$ averages $n$ fair signs, so $|\Delta^s|<0.2$ has probability 84, 93 and 96\% at $n=60$, 90 and 120, in line with the 80--100\% of retrained models certified in our runs; smaller tolerances need more pairs (Appendix~A.6).
+
+\section{Experiments}
+\subsection{Setup}\label{sec:setup}
+\textbf{Small models.} A synthetic fleet (60 clients, $d=1024$, Dirichlet $\beta=1$ split, 12 records each), UCI HAR~\cite{anguita2013,reyesortiz2013uci} (30 subjects, 561 features) and N-BaIoT~\cite{meidan2018} (nine devices split by us into 45 sites), with logistic regression and a 32-unit MLP; $m=6$ pairs per client, $T=60$ ($T=30$ in the calibration runs), $p=0.6$, clipping at norm 1, and a wave of one third of the clients (20, 10 and 15). The cost and baseline experiments use \emph{unsealed} ICR (every audit opens all pairs; constant blocks of $B=5$, levels $\alpha/(k(k{+}1))$, $R_{\max}=60$); the sealed experiments use Algorithm~1 with $m=12$, $F=4$ (three audit folds and a pilot), growing blocks from $B=5$ and $R_{\max}=30$. \textbf{Deep model.} CIFAR-10~\cite{krizhevsky2009cifar} with 100 clients of at most 100 images (Dirichlet $\beta=0.3$) and a 2.19M-parameter CNN, FedAvg with 5 local epochs, $p=0.5$ and $T=100$; $m=10$ mislabelled-image canary pairs per client and 20\% of each client's records as real-record twins; a random wave of 10 clients; ICR with $R_{\max}=50$; and U-LiRA~\cite{hayes2025ulira} with 4 in- and 4 out-shadow models, its threshold the 95th percentile of the out-shadows' leave-one-out scores. We chose the schedule in a pilot so that the un-unlearned model leaks (Supplement). Everywhere $\epsilon=0.2$ and $\alpha=0.05$. \textbf{Seeds.} 20 seeds for all CPU experiments (calibration 40--60, ledger size 3) and 3 for the deep model; calibration rates are given with 95\% Clopper--Pearson intervals, other results as counts of 20 or means. Reveal orders are seeded, except in the calibration check, which draws them from operating-system entropy. Hyper-parameters, dispersion and commands are in the Supplement; code: \url{https://github.com/vinhqdang/fortress-fl}.
+
+\subsection{Calibration and power}\label{sec:cal}
+\textbf{False alarms.} With a reveal order drawn from operating-system entropy, the verifier flagged 3 of 180 exactly retrained models (1.7\%, 95\% CI 0.3--4.8\%; synthetic, HAR MLP, N-BaIoT MLP, 60 seeds each; all three synthetic), and under the seeded order 4 of 280 (1.4\%, 0.4--3.6\%), below $\alpha=5\%$ in both cases. Early-stopped retrains were flagged in 2 of 100 runs. Retrained models were certified in 90\% (random order) and 89\% (seeded) of runs; the rest were \st{undetermined}, so the test is conservative.
+\textbf{Power.} The un-unlearned model was flagged in every run on the synthetic fleet and HAR (160 of 160 seeded and 120 of 120 random-order runs), in 35 of 60 (seeded) and 34 of 60 (random order) for the N-BaIoT MLP, and in 9 of 60 for its linear model. On N-BaIoT, the MLP was flagged in 19--20 of 20 runs at every canary scale and count, the linear model in only 5--14 of 20 (Supplement, canary-power table). Where the pilot fold does not flag the original model, ICR reports \st{unpowered} rather than \st{issued}.
+
+\subsection{Does the certificate track real forgetting?}\label{sec:deep}
+On CIFAR-10 the un-unlearned model leaks: the canary audit revoked it in every seed, the real-record twin audit in 2 of 3, and U-LiRA in all three (Table~\ref{tab:deep}). At $m=10$, U-LiRA flagged no model that the canary audit certified apart from one out-shadow per seed, flagged by construction of the leave-one-out threshold. Here the canary audit was the more sensitive probe: in seed~1 the twin audit certified the leaking original, presumably because mislabelled canaries are memorised more strongly than real images. Subtraction and FedRecovery-style recovery cut accuracy to 0.19--0.26; the two-sided canary audit revoked them or left them \st{undetermined} as over-forgetting, never \st{issued}; the twin audit issued them in seeds 0 and 1 and revoked them in seed~2. Unsealed ICR was certified after 20 and 25 recovery rounds in two seeds, at 20--24\% of the client rounds of exact retraining; in the third every candidate failed the accuracy guard and ICR fell back to retraining, at 1.5 times its cost. The 3-point guard, too tight for 500 validation images, also rejected the exact retrain there (0.488 against 0.496). FedEraser-style recovery was issued by the canary audit in every seed but lost 3.6--4.2 points of test accuracy and passed the guard only in seed~2; exact retraining and ICR passed it in two seeds. Sealed folds need more canaries: with four folds of 9 pairs per client ($m=36$; test accuracy 0.37--0.41) the pilot flagged the original in every seed, and sealed ICR was certified in one seed of three, unsealed ICR in two, with fallback otherwise; a smaller pilot with gated reveal did not help (Supplement). U-LiRA with shadow models trained for this setting flagged the original in every seed and no model released by ICR, sealed or unsealed (Table~S35). On FEMNIST (3 seeds; Supplement) real records do not leak (U-LiRA and the twin audit never flagged the original), and the canary audit flagged it once, so the certificates are powered in one seed only; unsealed ICR needed 5--15\% of retraining's client rounds within one accuracy point, and FedEraser-style was issued at 0.38--0.50 accuracy (original 0.77), rejected only by the guard.
+
+\begin{table}[t]
+\centering
+\caption{CIFAR-10 (3 seeds): waves whose canary and real-twin audits returned \st{issued}/\st{revoked} (audit status only, before the accuracy guard), U-LiRA flags, mean test accuracy and client rounds relative to exact retraining. Original test accuracy 0.50.}\label{tab:deep}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Method & Canary I/R & Twin I/R & U-LiRA & Acc. & Rounds \\
+\midrule
+None (original) & 0/3 & 1/2 & 3/3 & 0.50 & 0 \\
+Exact retrain & 3/0 & 2/0 & 0/3 & 0.50 & 1 \\
+Early-stopped retrain & 3/0 & 2/0 & 0/3 & 0.50 & 0.74 \\
+ICR (unsealed) & 2/0$^{a}$ & 2/0 & 0/3 & 0.50 & 0.64 \\
+Subtract & 0/2 & 2/1 & 0/3 & 0.23 & 0 \\
+FedRecovery-style & 0/1 & 2/1 & 0/3 & 0.23 & 0 \\
+FedEraser-style & 3/0 & 3/0 & 0/3 & 0.46 & 0.50 \\
+\bottomrule
+\multicolumn{6}{@{}l}{\scriptsize $^{a}$ third seed: fallback to exact retraining (\st{retrained}).}
+\end{tabular}
+\end{table}
+
+
+On the small models, real records do not leak: the real-record twin audit flagged the un-unlearned HAR and N-BaIoT MLPs in 1 and 3 of 50 runs, the same rate as the retrained models (1 and 2 of 50), so there the canary audit is the only sensitive probe. Relative to a retrain, the loss on the revoked clients' real records (a criterion the audit does not use) had median ratios of 1.40--2.94 for certified ICR models (smallest single run 0.48) and 0.06--0.16 for the un-unlearned synthetic and HAR models (0.80--0.94 on N-BaIoT): certified models fit the revoked data no better than retraining in the median, but single runs can. Certification does not imply equal parameters (Table~\ref{tab:base}, gap).
+
+\subsection{Baselines}\label{sec:base}
+We re-implemented FedEraser, FedRecover, FedRecovery and SIFU on our FedSGD pipeline with stored aggregation weights; they are \emph{-style} adaptations, and the Supplement lists every deviation. All methods are audited the same way: one audit at $\alpha$, counted as certified only with a powered pilot and the accuracy guard (Table~\ref{tab:base}).
+
+\begin{table*}[t]
+\centering
+\caption{Baselines under the same audit (20 seeds): test accuracy, waves certified (of 20, with power and accuracy gates), client energy as \% of retraining for 60 rounds, and parameter distance to a retrained model in retraining-noise floors. All ICR rows are the unsealed variant; its certification is a fresh audit of the released model, like the others'.}\label{tab:base}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l cccc c cccc c cccc@{}}
+\toprule
+ & \multicolumn{4}{c}{Synthetic, linear} && \multicolumn{4}{c}{HAR, MLP} && \multicolumn{4}{c}{N-BaIoT, MLP}\\
+\cmidrule{2-5}\cmidrule{7-10}\cmidrule{12-15}
+Method & acc & cert. & energy & gap && acc & cert. & energy & gap && acc & cert. & energy & gap\\
+\midrule
+Retrain (60 rounds) & .984 & 18 & 100 & 1.0 && .999 & 17 & 100 & 1.0 && .996 & 15 & 100 & 1.0\\
+Early-stopped retrain & .999 & 17 & 8.3 & 9.0 && .999 & 15 & 13.0 & 8.6 && .995 & 17 & 19.5 & 3.4\\
+SIFU-style & .984 & 18 & 93.7 & 1.3 && .999 & 17 & 98.1 & 1.0 && .996 & 17 & 96.0 & 1.1\\
+FedEraser-style & .980 & 18 & 50.0 & 4.0 && .999 & 17 & 50.3 & 4.0 && .996 & 14 & 50.3 & 1.4\\
+FedRecover-style & .979 & 19 & 24.9 & 2.1 && .999 & 16 & 25.2 & 1.5 && .996 & 14 & 25.1 & 1.3\\
+FedRecovery-style & .611 & 0 & 0 & 6.4 && .996 & 15 & 0 & 3.7 && .937 & 7 & 0 & 2.2\\
+Subtract & .623 & 0 & 0 & 6.4 && .996 & 15 & 0 & 3.7 && .936 & 7 & 0 & 2.2\\
+ICR (unsealed) & .983 & 18 & 24.8 & 3.6 && .997 & 18 & 13.0 & 3.4 && .990 & 18 & 16.4 & 1.9\\
+ICR (unsealed), $q=0.25$ entangled & .983 & 13 & 9.3 & 4.7 && .997 & 17 & 5.1 & 3.6 && .990 & 18 & 3.3 & 2.0\\
+ICR (unsealed), $q=0.25$ random & .976 & 13 & 11.3 & 5.0 && .997 & 18 & 3.4 & 3.6 && .989 & 18 & 4.0 & 2.0\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Three observations. First, the audit separates broken from working methods: subtraction and FedRecovery-style removal cost no client rounds but lost accuracy on the synthetic fleet (0.61--0.62) and N-BaIoT (0.94), and were certified in 0 and 7 of 20 waves once the accuracy guard applied. Second, among methods that keep accuracy, the ones that stay close to the retrained parameters (SIFU-style, 1.0--1.3 noise floors) pay almost the full retraining cost; FedRecover-style recovery pays a quarter of it and stays within 1.3--2.1 floors; ICR pays 13--25\% and stays within 1.9--3.6. Third, ranking the retained clients by entanglement is not better than choosing the same number at random: the entangled subset was cheaper in only 2--7 of 20 paired seeds per setting (most HAR runs tied), so the savings of targeted ICR come from recovering with a quarter of the clients.
+
+\textbf{Athena-style verification.} Every client stamped its own trigger on 20\% of its records, as in Athena~\cite{sommer2022athena}; a wave was declared deleted only if every implanted client passed a paired exact McNemar test (Supplement). Triggers implanted in 23\% (HAR MLP) and 77\% (N-BaIoT MLP) of wave clients, and in 7 of 20 HAR waves in none, which leaves the verifier without a test. Exact retraining was judged deleted in 13 and 20 of 20 waves; but FedRecovery-style removal, which had destroyed the model (accuracy 0.67 and 0.64), was judged deleted in 8 and 7 of 20, and in 10 and 20 of 20 with a pooled test. A trigger's disappearance cannot tell forgetting from damage, and it needs the trigger to implant.
+
+\subsection{Cost against early-stopped retraining}\label{sec:cost}
+The fair reference is retraining that stops once validation accuracy has recovered (on average after 6--22 rounds), not retraining for the full 60. Including the canary reveal and with the Wi-Fi profile, plain unsealed ICR was 86\% \emph{more} expensive than early-stopped retraining on the synthetic fleet, about equal on HAR (+5\% and +1\%), and cheaper on N-BaIoT ($-22\%$ and $-3\%$). Targeted ICR ($q=0.25$) was cheaper by 49 and 59\% (HAR) and 76 and 80\% (N-BaIoT) and on par on the synthetic fleet (1\%), cheaper in 75--100\% of paired seeds. Radio traffic is 92--99\% of client energy over Wi-Fi and over 99.4\% over the other radios, so the comparisons keep their sign for every radio and every $e_{\rm flop}$ in 0.14--0.85~nJ, while the absolute cost differs by three orders of magnitude (Table~\ref{tab:radio}). The worst single device spent more under targeted ICR than under early-stopped retraining on the synthetic fleet and HAR (1.14 against 0.83~J for the HAR MLP; Table~S4) and less on N-BaIoT.
+
+\begin{table}[t]
+\centering
+\caption{Mean fleet energy per wave in J, including the canary reveal, for four radio profiles ($e_{\rm flop}=0.6$~nJ; 20 seeds). ICR rows are the unsealed variant.}\label{tab:radio}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+ & & Wi-Fi & BLE & NB-IoT & LoRa\\
+ & $e_{\rm bit}$ & 30\,nJ & 0.43\,$\mu$J & 5.7\,$\mu$J & 52\,$\mu$J\\
+\midrule
+HAR MLP & retrain (60) & 27.1 & 360 & 4\,749 & 43\,303\\
+ & retrain early & 3.56 & 47.3 & 623 & 5\,685\\
+ & ICR (unsealed) & 3.58 & 47.6 & 628 & 5\,724\\
+ & \quad same, $q$=0.25 & 1.45 & 19.3 & 255 & 2\,323\\
+\midrule
+N-BaIoT MLP & retrain (60) & 8.52 & 113 & 1\,491 & 13\,594\\
+ & retrain early & 1.47 & 19.5 & 257 & 2\,341\\
+ & ICR (unsealed) & 1.42 & 18.8 & 248 & 2\,262\\
+ & \quad same, $q$=0.25 & 0.30 & 4.00 & 52.8 & 481\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Server storage and fallback.} Storing every round's update takes 0.75--78~MB in float32 for the small models and would take about 44~GB for the CIFAR-10 CNN ($T=100$, $p=0.5$, float32); one cumulative contribution per client takes 0.02--2.2~MB and 0.88~GB (float32). Sealed ICR fell back to exact retraining in 3 of 20 waves on the synthetic fleet and HAR, and in 16 on N-BaIoT, 15 of them because of an unpowered pilot; the worst case is $R_{\max}+T=90$ rounds.
+
+\textbf{Cost of sealing.} The energy figures above are for unsealed ICR. On the small models sealed ICR needed 18.0, 13.8 and 49.8 rounds on average, fallback retraining included, against 12.5, 4.0 and 6.2 unsealed. For CIFAR-10 (Table~S35) we compare \emph{client rounds}, one retained client training and uploading in one round, relative to exact retraining of the same seed; a fallback is charged the recovery already spent plus the full retraining. Over three seeds sealed ICR cost 1.30, 0.29 and 1.30 (mean 0.96, two fallbacks), unsealed ICR 0.61 on average, and early-stopped retraining 0.40, 0.15 and 0.11 (mean 0.22), so sealing costs more than early-stopped retraining; it buys resistance to an adaptive operator.
+
+\subsection{Attacks on the audit}\label{sec:attacks}
+\textbf{Adaptive scrubbing.} A cost-cutting operator never unlearns; after each failed audit it runs gradient ascent on the in-twins it has seen revealed and recommits (three audits at $\alpha/3$, $m=12$). We count a certificate as \emph{false} when the revoked clients' real records are still fit at least as well as by a retrained model (loss ratio $\le1$). Without folds, every audit reopens the same pairs: the operator was certified in 17, 16 and 17 of 20 waves (synthetic, HAR MLP, N-BaIoT MLP), and 17, 11 and 9 of these certificates were false. With sealed folds it was certified in 0, 15 and 14 waves, of which 0, 2 and 3 were false. On HAR and N-BaIoT, scrubbing generalised to the unopened mislabelled canaries (advantage on them fell from 0.73 to 0.22 and from 0.26 to 0.17), so the operator still passed often, but mostly by over-forgetting the revoked real records (median loss ratio among passing runs 3.4 and 1.8, against 1 for retraining) at an accuracy cost (0.95 against 0.995 over all runs). Sealing thus cut false certificates from 37 to 5 of 60 waves; it does not make the attack impossible, because mislabelled canaries form a class that can be forgotten as a whole. Real-record twins would resist this, but on these models they carry no signal before unlearning (advantage $-0.03$ and $-0.01$).
+
+\textbf{Partial waves.} When the operator honoured 9 of 10 revocations on the HAR MLP and kept one client, the pooled certificate was issued in 95--100\% of waves for every $m$, as the cohort-average reading predicts. The per-client alarm (level $\alpha/10$, so at least $\log_2(10/\alpha)\approx7.6$ pairs are needed) never flagged the kept client at $m=6$ or $m=12$, flagged it in 70\% of waves at $m=24$ and 85\% at $m=48$, and with five kept clients raised the alarm in 95--100\% of waves at $m\ge24$ (never at $m\le12$); it flagged an honestly removed client in 1 of 640 waves. On the synthetic fleet, whose clients memorise little individually, it flagged at most 25\% of waves.
+
+\textbf{Absent clients.} When 25\% or 50\% of the wave could not open its pairs, the strict rule never certified (0 of 20), while seed escrow restored the full-reveal rate (19 of 20 synthetic, 17 of 20 HAR) with $\ell=3$ witnesses and threshold $u=2$. Fold-wise escrow inside sealed ICR gave the same model, status and rounds as with everyone present in all 80 runs with absent clients (48~kB of shares for 60 clients and four folds; Table~S38).
+
+\textbf{Selective reveal, canary filtering and the ledger.} If revoking clients open only a favourable subset and the verifier drops unopened pairs, the un-unlearned model with Gaussian canaries was certified in 12 and 20 of 20 waves (HAR, N-BaIoT); under the strict rule in 0 of 20. Crossover canaries are weaker (the un-unlearned model passed in 7 and 12 of 20 waves without any attack). An isolation forest separates Gaussian canaries from real records (AUC 0.94 and 0.92) and removes 61 and 51\% of them; the never-unlearned model trained on the rest was certified in 1 and 9 of 20 waves, against 0 and 1 without filtering. A rewritten and re-linked ledger was never detected by its own chain (0 of 300) and was detected by three witnesses anchored every 5, 10, 20 and 60 records in 92, 89, 73 and 2\% of 300 rewrites; Ed25519 certificates detected all 200 tampered statuses.
+
+\subsection{Component ablation}\label{sec:abl}
+Table~\ref{tab:abl} switches off one component at a time. Each new component closes a failure that the others do not, and two cost power or energy: sealing splits the canaries, so honest sealed ICR certified fewer waves on N-BaIoT (4 of 20; 15 unpowered pilots led to retraining) than unsealed ICR (19 of 20), and targeting loses certifications on the synthetic fleet.
+
+\begin{table}[t]
+\centering
+\caption{Component ablation (20 seeds; counts of 20 waves unless stated). ICR is unsealed.}\label{tab:abl}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}p{2.15cm}p{4.0cm}cc@{}}
+\toprule
+Component & Measure (setting) & without & with\\
+\midrule
+Sealed folds & false certificates under scrubbing (synth./HAR/NB) & 17/11/9 & 0/2/3\\
+Strict reveal & selective reveal certified (HAR/NB) & 12/20 & 0/0\\
+Seed escrow & certified, 25--50\% absent (synth./HAR) & 0/0 & 19/17\\
+Per-client alarm & 1 of 10 kept detected (HAR, $m{=}48$) & 0 & 17\\
+Recovery rounds & accuracy, synth. (subtract vs ICR) & 0.62 & 0.98\\
+Accuracy guard & broken model certified (synth.) & 9 & 0\\
+Pilot power check & unpowered waves released as \st{issued} (ICR, NB linear) & 14 & 0\\
+Targeting $q{=}0.25$ & energy vs ICR (HAR/NB MLP) & 100\% & 39/20\%\\
+Entanglement rank & entangled cheaper than random & -- & 2--7 of 20\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion and Limitations}\label{sec:disc}
+\textbf{What a certificate says.} An \st{issued} certificate concerns the committed model and averages over the wave's clients. On the audited fold, no declared score orders in-twins and ghosts correctly in a $(1+\epsilon)/2$ fraction of pairs or more, with error at most $\alpha$ over the run, whatever the operator did before committing. On all folds still sealed at the commitment, the advantage of each score is below $\epsilon+\gamma$ with the additional error $e^{-n_k\gamma^2/2}$ per audit (5\% at $\gamma=0.45$, 0.36, 0.32 and 0.26 for folds of 30, 45, 60 and 90 pairs). On folds opened earlier, including the pilot, the advantage is computed and reported. Corollary~A.4 combines the three into a bound on the wave average. The certificate says nothing about parameter erasure, and about real records only as far as the canaries stand in for them (Section~\ref{sec:deep}).
+
+\textbf{When the audit applies.} Three conditions decide whether a certificate means anything, and the pilot fold reports the first. (i) \emph{Capacity}: the model must memorise the canaries; the linear N-BaIoT model did not (the audit flagged it in 15\% of calibration runs), and its waves end \st{unpowered}; sealed, the N-BaIoT MLP's pilot was unpowered in 15 of 20 waves. (ii) \emph{Data}: real-record leakage depends on how well the task generalises; on HAR and N-BaIoT real records gave no ordering signal, on the CNN they did (Section~\ref{sec:deep}). (iii) \emph{Strength of unlearning}: $\epsilon=0.2$ needs about 150 pairs per wave, and per-client detection about $\log_2(W/\alpha)$ pairs per client and, in practice, several times more.
+
+\textbf{Deployment.} Canaries are planted when a device enrols, before its first update, so late joiners are covered; they took 13\% of a small-model client's records ($m=6$ with 40 records) and about 10\% of a CNN client's, but the per-client alarm needs $m\ge24$, 38\% of a 40-record client. Offline, decommissioned or uncooperative devices are handled by escrow, at the cost of trusting that fewer than $u$ witnesses collude with the operator. Per-round update storage raises privacy and capacity concerns; cumulative contributions reduce it to one vector per client but cannot rank clients for targeted ICR, and deployments with secure aggregation must fall back to retraining.
+
+\textbf{Limits of the evidence.} Clients are simulated; energy is computed from published radio and processor figures, not measured, although radio traffic dominates under every profile so the comparisons do not depend on the figures. The deep models use 3 seeds per dataset. The baselines are adaptations to our pipeline. The scrubbing attack can defeat sealed folds by over-forgetting, and real-record twins, which would resist it, carry no signal on the small models. Collusion of the operator with $u$ or more witnesses, and copies of the data outside the ledger, are out of scope.
+
+\section{Conclusion}
+We built an unlearning and governance layer for federated IoT learning around a sealed, anytime-valid audit: each candidate model is committed before a fresh fold of canaries is opened, absent devices are covered by fold-wise escrow, and the certificate bounds the canary advantage, averaged over the wave's clients, on the audited fold and on the folds still sealed, with the value on earlier folds computed and reported; a per-client alarm complements it. The audit wrongly flagged 3 of 180 exactly retrained models under a random reveal order, kept broken models from release with the accuracy guard, stopped selective reveal and made false certificates under adaptive scrubbing rare (5 of 60 waves); on a CIFAR-10 CNN that leaks, U-LiRA flagged no model released by ICR, unsealed or sealed. The savings are conditional: without sealing, targeted recovery was cheaper than early-stopped retraining in four of five settings, but sealed recovery certified fewer waves (4 of 20 on N-BaIoT, one CIFAR-10 seed of three) and needed more canaries and rounds. Audit power per canary, recovery that does not over-forget, measured device energy and real-record canaries for non-leaking models remain open.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

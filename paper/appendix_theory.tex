@@ -1,0 +1,111 @@
+% Self-contained statistical appendix (included by supplement.tex)
+\section{Statistical foundations}\label{app:theory}
+This appendix states the verifier and its guarantees in full so that they can be checked without the companion paper~\cite{dang2026vouch}, and proves the federated extensions used in the main text.
+
+\subsection{Pairs, signs and advantage}
+A revocation wave $\mathcal W$ owns a committed cohort $\mathcal C$ of $n$ canary pairs. Pair $i$ consists of two exchangeable records $(c_i^{0},c_i^{1})$ and a fair coin $b_i$; the in-twin $c_i^{b_i}$ was added to its client's training data and the ghost $c_i^{1-b_i}$ was not. For a released model $\theta$ and a score $s$ in the declared class $\mathcal S=\{\text{loss},\text{margin}\}$, oriented so that a larger value means ``looks trained on'' (the negative loss and the signed margin; the implementation records the loss itself, and since the certificate and the alarm are two-sided the orientation changes no decision), let
+\[
+D_i^{s}(\theta)=s(\theta,c_i^{b_i})-s(\theta,c_i^{1-b_i}),\qquad Z_i^{s}=\mathbf 1\{D_i^{s}>0\},
+\]
+with ties broken by a committed fair coin. The \emph{realised cohort advantage} of $\theta$ on $\mathcal C$ is
+\[
+\Delta^{s}(\theta,\mathcal C)=\frac{2}{n}\sum_{i\in\mathcal C}Z_i^{s}-1\in[-1,1].
+\]
+$\Delta^{s}=0$ means the score orders in-twin and ghost no better than a coin; $\Delta^{s}=1$ means it always identifies the in-twin. The guarantee targets this realised quantity for the released model; no distributional assumption on $\theta$, the data or the score is made.
+
+\subsection{The certificate e-process}
+The verifier reveals the pairs in an order $\pi$ drawn uniformly at random and independently of the signs (from a public beacon in a deployment; Section V-B checks calibration with operating-system entropy). After $t-1$ revealed pairs with sign sum $S_{t-1}$, the null $H_0^{s,+}:\Delta^s\ge\epsilon$ (equivalently $\sum_iZ_i^s\ge np_0$ with $p_0=(1+\epsilon)/2$) implies that the next revealed sign has conditional mean at least
+\[
+m_t=\frac{np_0-S_{t-1}}{n-t+1},
+\]
+because the unrevealed signs are a uniformly ordered remainder of a set whose total is at least $np_0$ (sampling without replacement). The certificate arm is the wealth process
+\[
+E_t^{s,+}=\prod_{u\le t}\bigl(1+\lambda_u(m_u-Z_{\pi(u)}^{s})\bigr),\qquad \lambda_u\in[0,1/(1-m_u)),
+\]
+with $\lambda_u$ chosen from the past (predictable; we use the mixture of betting strategies of~\cite{dang2026vouch}). If $m_u\le 0$ the bet is set to zero, and if $m_u>1$ the null is already impossible and the arm is set to $+\infty$. The mirror arm $E_t^{s,-}$ tests $\Delta^s\le-\epsilon$ with $1-p_0$. A certificate is \textsc{issued} at the first $t$ at which $\min_{s\in\mathcal S}\min(E_t^{s,+},E_t^{s,-})\ge 1/\alpha$; a separate revocation e-process (signs and magnitudes, both directions) raises the alarm \textsc{revoked}.
+
+\begin{theorem}[coverage, after~\cite{dang2026vouch}]\label{thm:app-cov}
+Fix $\theta$ and the cohort. If $|\Delta^{s}(\theta,\mathcal C)|\ge\epsilon$ for some $s\in\mathcal S$, then the probability over $\pi$ and the tie coins that the certificate is ever issued is at most $\alpha$, for any predictable bets and any stopping rule.
+\end{theorem}
+\begin{proof}
+Suppose $\Delta^{s}\ge\epsilon$ (the other sign is symmetric). Each factor of $E^{s,+}$ has conditional mean $1+\lambda_u(m_u-\mathbb E[Z_{\pi(u)}^s\mid\mathcal F_{u-1}])\le 1$, so $E^{s,+}$ is a nonnegative supermartingale with $E_0=1$. Issuance requires $E^{s,+}\ge 1/\alpha$ at some time, which by Ville's inequality has probability at most $\alpha$. Because issuance needs every arm of every score to cross, no correction for the number of scores is required.
+\end{proof}
+The theorem conditions on $\theta$. The released model may depend on the coins in any way (it was trained on the in-twins, and the operator chose the unlearning operator); that dependence is exactly what $\Delta$ measures. The only randomness the proof uses is the reveal order and the tie coins, which must be independent of the signs. Exchangeability of the twins is not needed for Theorem~\ref{thm:app-cov}; it is needed only to say what an exactly unlearned model looks like (a model trained without any record of the wave's pairs, with all other randomness independent of the coins, leaves the twins exchangeable, so each sign is a fair coin: then $\mathbb E\Delta^s=0$ and the revocation alarm has level $\alpha$). The certificate itself speaks about the realised $\Delta^s$ of the released model, not about this expectation; Appendix~\ref{app:eps} relates the two.
+
+\subsection{Adaptive audits and sealed folds}
+In ICR the operator runs recovery, commits to a model, is audited, and may continue depending on the outcome. Let $\mathcal F_{k-1}$ be everything the operator has seen before the $k$-th commitment: its data and randomness, the contents of every pair revealed so far (both twins and the coin) and the outcomes of audits $1,\dots,k-1$. The model $\theta_k$ is any $\mathcal F_{k-1}$-measurable choice, published in the ledger before audit $k$ reveals anything (commit-then-reveal). Audit $k$ uses a cohort $\mathcal C_k$ at level $\alpha_k$ with $\sum_k\alpha_k\le\alpha$.
+
+\begin{theorem}[adaptive validity]\label{thm:app-adapt}
+$\Pr\bigl[\exists k:\ \theta_k \text{ is issued and } |\Delta^{s}(\theta_k,\mathcal C_k)|\ge\epsilon \text{ for some } s\bigr]\le\alpha$.
+\end{theorem}
+\begin{proof}
+Conditionally on $\mathcal F_{k-1}$ and $\theta_k$, the reveal order of audit $k$ is fresh and independent of the signs, so Theorem~\ref{thm:app-cov} applies with level $\alpha_k$. Summing over $k$ gives $\alpha$.
+\end{proof}
+Theorem~\ref{thm:app-adapt} holds whether or not cohorts are reused, but it speaks only about the audited cohort. If the same pairs are audited twice, an operator that saw them after audit $k$ can make $\theta_{k+1}$ forget those pairs specifically (Section V-F measures this attack), and the certificate is then true about canaries that no longer represent the others. Sealed folds remove that freedom. Before training, each client splits its own pairs into $F$ folds of fixed sizes by a secret uniformly random assignment, independently of the other clients, and commits to every fold; audit $k$ opens fold $k$ of every wave client, after $\theta_k$ is committed. A fold is therefore a stratified sample, balanced within each client, and not a simple random sample of the wave's pairs. The next theorem is stated for this design, which is the one used in all experiments.
+
+Before audit $k$, let $\mathcal U_{k,c}$ be the pairs of client $c$ in folds that are still sealed, $N_{k,c}=|\mathcal U_{k,c}|$, and let $n_{k,c}$ of them lie in fold $k$; $\mathcal U_k=\bigcup_c\mathcal U_{k,c}$ and $n_k=\sum_c n_{k,c}=|\mathcal C_k|$. Define the fold-weighted advantage on the sealed pairs
+\[
+\widetilde\Delta^{s}(\theta,\mathcal U_k)=\sum_{c\in\mathcal W}\frac{n_{k,c}}{n_k}\,\Delta^{s}(\theta,\mathcal U_{k,c}).
+\]
+If the fold takes the same fraction $n_{k,c}/N_{k,c}$ of every client, then $\widetilde\Delta^s(\theta,\mathcal U_k)=\Delta^s(\theta,\mathcal U_k)$, the plain average.
+
+\begin{theorem}[sealed folds represent the unopened canaries]\label{thm:app-sealed}
+Assume that, given the pairs, the fold labels of each client are uniform over the assignments with the prescribed fold sizes, independent across clients, and hidden from the operator until opened. Then, conditionally on $\mathcal F_{k-1}$ and $\theta_k$, fold $k$ contains a uniformly random $n_{k,c}$-subset of each $\mathcal U_{k,c}$, independently across clients, and for every score $s\in\mathcal S$ and every $\gamma>0$
+\[
+\Pr\bigl[\theta_k\text{ issued and }\widetilde\Delta^{s}(\theta_k,\mathcal U_k)\ge\epsilon+\gamma\bigr]\le\alpha_k+e^{-n_k\gamma^{2}/2}.
+\]
+\end{theorem}
+\begin{proof}
+The operator's view $\mathcal F_{k-1}$ contains the in-twins of the sealed folds only as anonymous training records, together with the contents of the opened folds. Given which pairs of client $c$ were opened, a uniform assignment leaves the labels of the remaining pairs uniform over the assignments with the remaining fold sizes, and $\theta_k$ is committed before fold $k$ is opened; this gives the first claim. Let $X_c$ be the number of positive signs of client $c$ in fold $k$. It is a sum of $n_{k,c}$ draws without replacement from the signs of $\mathcal U_{k,c}$, so by Hoeffding's comparison with sampling with replacement~\cite[Thm.~4]{hoeffding1963} $\mathbb E\,e^{-\lambda(X_c-\mathbb EX_c)}\le e^{\lambda^2n_{k,c}/8}$ for $\lambda>0$. The clients are independent, so the exponents add to $\lambda^2n_k/8$, and Chernoff's bound gives $\Pr[\frac1{n_k}\sum_cX_c\le\mu-t]\le e^{-2n_kt^2}$ with $\mu=\frac1{n_k}\sum_c\mathbb EX_c=\frac12(1+\widetilde\Delta^s(\theta_k,\mathcal U_k))$. If $\widetilde\Delta^s(\theta_k,\mathcal U_k)\ge\epsilon+\gamma$, then $\Delta^s(\theta_k,\mathcal C_k)<\epsilon$ requires a deviation of more than $t=\gamma/2$, which has probability at most $e^{-n_k\gamma^2/2}$. Otherwise $\Delta^s(\theta_k,\mathcal C_k)\ge\epsilon$, and Theorem~\ref{thm:app-cov} bounds issuance by $\alpha_k$.
+\end{proof}
+\emph{Scope.} The constant is the same as for a simple random fold: the within-client balance changes which average is bounded, not the rate. In all experiments with planted canaries every wave client holds the same number of pairs and the same fold sizes, so the fraction $n_{k,c}/N_{k,c}$ is common and the theorem bounds the plain average $\Delta^s(\theta_k,\mathcal U_k)$; this includes the variant with a smaller pilot (Table~\ref{tab:sv2}). Only the real-record twins give clients different numbers of pairs, and there the bound is on the weighted average. With $n_k$ of 30, 45, 60 and 90 (HAR, N-BaIoT, synthetic, CIFAR-10) the sampling term is 5\% per audit at $\gamma=0.45$, 0.36, 0.32 and 0.26.
+
+\emph{Folds that are already open.} Theorem~\ref{thm:app-sealed} says nothing about the set $\mathcal O_k$ of pairs opened before $\theta_k$ was committed, that is the pilot fold and the folds of failed audits: the operator has seen them, and recovery can change the advantage on them in either direction. For these pairs no inference is needed. The verifier holds both twins and the coin of every opened pair, so once $\theta_k$ is committed it computes $\Delta^{s}(\theta_k,\mathcal O_k)$ exactly and reports it with the certificate.
+
+\begin{corollary}[whole wave]\label{cor:app-wave}
+Let $\mathcal C=\mathcal O_k\cup\mathcal U_k$ be all pairs of the wave, and let every fold take the same fraction of every client. For each score $s$ and $\gamma>0$, with probability at least $1-\sum_k(\alpha_k+e^{-n_k\gamma^2/2})$ over the run, the released model $\theta_k$, if it is issued, satisfies
+\[
+\Delta^{s}(\theta_k,\mathcal C)<\frac{|\mathcal O_k|}{|\mathcal C|}\,\Delta^{s}(\theta_k,\mathcal O_k)+\frac{|\mathcal U_k|}{|\mathcal C|}\,(\epsilon+\gamma).
+\]
+\end{corollary}
+\begin{proof}
+$\Delta^s(\theta_k,\mathcal C)$ is the average of the advantages on $\mathcal O_k$ and $\mathcal U_k$ weighted by their sizes; bound the second by Theorem~\ref{thm:app-sealed} and sum over the audits. For both scores at once the sampling term is doubled.
+\end{proof}
+For the 38 certified models of honest sealed ICR in Table~\ref{tab:s_opened}, with $\gamma$ at the 5\% level per audit, it is below $\epsilon=0.2$ in 17 and at most 0.50 in the others; the realised wave average was below the bound in all 38. The guarantee for the wave average thus has a computed part and an inferred part, and issuance at level $\alpha$ alone does not bound the wave average. An unsealed audit opens all pairs in one cohort, so there Theorem~\ref{thm:app-adapt} is already a statement about the whole wave, but only about canaries the operator has seen. Table~\ref{tab:s_opened} reports the advantage on opened, audited and sealed folds for the released models.
+
+Two limits remain. The canaries must be indistinguishable from real records to the operator; a detector that identifies them breaks the exchangeability between canaries and real data (Section V-F measures detectability and the filtering attack), although not between folds. And sealing trades power for robustness: with $F$ folds each audit sees $n/F$ pairs.
+
+\subsection{Who may see the folds: escrow and trust}\label{app:trust}
+Theorem~\ref{thm:app-sealed} needs the sealed fold labels to be hidden from the operator until each fold is opened. If a client's single seed $\sigma_c$ is rebuilt for an audit, whoever receives it learns all folds of that client, and the assumption then rests on the verifier not passing them on. We therefore escrow each fold separately. Client $c$ derives a sub-seed $\sigma_{c,f}$ for each fold $f$ from $\sigma_c$ with a cryptographic hash, draws the pairs and coins of fold $f$ from $\sigma_{c,f}$ alone, and gives each of the $\ell$ witnesses one Shamir share of each $\sigma_{c,f}$, with threshold $u$; $\sigma_c$ itself is not shared. A witness releases its share of $\sigma_{c,k}$ only against a signed ledger head that covers the operator's commitment for audit $k$, and the verifier audits only a model whose hash equals that commitment. The pairs are drawn from the same distribution in every fold and stored in random order, so, given the pairs, the fold labels are uniform as Theorem~\ref{thm:app-sealed} requires. In our implementation the witnesses query the simulated ledger directly; escrow was tested with Gaussian canaries on the synthetic fleet and HAR (Table~\ref{tab:s_foldescrow}), and the other experiments draw all pairs from one seed and permute the fold labels, which gives the same distribution of labels. The assumptions are as follows.
+\begin{itemize}
+\item \emph{Witnesses:} fewer than $u$ of them collude with the operator, and at least $u$ are reachable. With $u$ colluding witnesses the operator can rebuild every fold and the guarantee reduces to Theorem~\ref{thm:app-adapt}, which does not use fold secrecy.
+\item \emph{Verifier:} it draws the reveal order independently of the signs and reports the outcome correctly. It need not be trusted with sealed folds, because it never holds them: opened folds are already part of $\mathcal F_{k-1}$, so passing them to the operator changes nothing.
+\item \emph{Clients:} a present client opens its own fold $k$ and keeps the others secret. A client that colludes with the operator can disclose its folds; the sampling argument then fails for that client, whose weight in the certified average is $n_{k,c}/n_k$.
+\item \emph{Hash:} sub-seeds of sealed folds are unpredictable from opened ones, and the fold digests hide their contents, which holds as long as the ghosts are unpredictable.
+\end{itemize}
+For canaries that depend on private data (real-record or crossover twins), the sub-seed is replaced by the key of an encrypted manifest, one key per fold; we have not implemented this variant.
+
+\subsection{Cohort averages and per-client alarms}
+Writing $\Delta_c$ for the advantage on client $c$'s pairs, the cohort advantage is the average $\Delta=\sum_{c\in\mathcal W}(n_c/n)\Delta_c$. A certificate therefore bounds an \emph{average} over the wave's clients, not each client: if $j$ of $W$ equally sized clients keep advantage $\Delta_{\rm full}$ and the others none, $\Delta\approx(j/W)\Delta_{\rm full}$, which can fall below $\epsilon$. We therefore state the certificate as an average over clients, for the pairs that Theorems~\ref{thm:app-adapt} and~\ref{thm:app-sealed} cover, and add a per-client alarm: for each client a one-sided sign e-process $R_c$ (null: the client's signs are fair coins) is run at level $\alpha/W$, and the wave is flagged if any $R_c\ge W/\alpha$. When every client is exactly unlearned, the twins of each client are exchangeable and the union bound gives a family-wise false-alarm rate of at most $\alpha$.
+
+\begin{proposition}[minimum canary budget for per-client detection]\label{prop:app-m}
+With bets in $[0,1/m_0)$ against $m_0=1/2$, the wealth after $m$ signs is at most $2^{m}$. A client can therefore be flagged only if $m\ge\log_2(W/\alpha)$, that is $m\ge 9$ for $W=20$ and $\alpha=0.05$, even when every one of its in-twins is perfectly memorised.
+\end{proposition}
+\begin{proof}
+Each factor is $1+\lambda(Z-1/2)\le 1+\lambda/2<2$, so $m$ factors give less than $2^m$.
+\end{proof}
+Per-client detection thus needs a canary budget that grows with the logarithm of the wave size and, in practice, with the strength of memorisation; Section V-F reports the measured detection rates.
+
+\subsection{Choice of $\epsilon$}\label{app:eps}
+The tolerance $\epsilon$ is a threshold on the realised statistic $\Delta^s(\theta,\mathcal C)$. An indistinguishability parameter constrains the \emph{distribution} of the released model, so it bounds $\Delta^s$ in expectation, and the realised value only up to sampling error. The next proposition states both. Fix the wave's pairs, let $b\in\{0,1\}^n$ be the coins, let $M(b)$ be the model released when they are used, and call the unlearning procedure \emph{$\epsilon_c$-indistinguishable in the coins} if for every pair $i$, all values of the other coins and every event $A$, $\Pr[M(b)\in A\mid b_i=1]\le e^{\epsilon_c}\Pr[M(b)\in A\mid b_i=0]$ and the same with $0$ and $1$ exchanged.
+
+\begin{proposition}[from indistinguishability to the realised advantage]\label{prop:app-eps}
+Let the coins be independent and fair. (a) If $M$ does not depend on $b$, as under exact retraining, the signs $Z_i^s$ are independent fair coins; hence $\mathbb E\Delta^s=0$ and $\Delta^s$ has standard deviation $1/\sqrt n$. (b) If the procedure is $\epsilon_c$-indistinguishable in the coins, $\sum_iZ_i^s$ is stochastically dominated by a $\mathrm{Binomial}\bigl(n,\tfrac{e^{\epsilon_c}}{1+e^{\epsilon_c}}\bigr)$ variable; hence $\mathbb E\Delta^s\le\tanh(\epsilon_c/2)$ and, for every $\gamma>0$, $\Pr[\Delta^s\ge\tanh(\epsilon_c/2)+\gamma]\le e^{-n\gamma^2/2}$. The mirrored statement bounds $-\Delta^s$. (c) If $M(b)$ is, for every $b$, $\epsilon_{\rm r}$-indistinguishable from the model retrained without the wave, then (b) holds with $\epsilon_c=2\epsilon_{\rm r}$.
+\end{proposition}
+\begin{proof}
+(a) Given $\theta$, the score decides which twin it takes for the in-twin; $Z_i^s=1$ iff that guess equals $b_i$, and the $b_i$ are independent fair coins given $\theta$. A tie is broken by a fair coin. (b) By Bayes' rule with a fair prior, $\Pr[b_i=1\mid M,b_{-i}]$ lies in $[\frac1{1+e^{\epsilon_c}},\frac{e^{\epsilon_c}}{1+e^{\epsilon_c}}]$, and so does its average over the coins after $i$. Therefore $\Pr[Z_i^s=1\mid M,Z_1^s,\dots,Z_{i-1}^s]\le\frac{e^{\epsilon_c}}{1+e^{\epsilon_c}}$ for every $i$, which gives the domination, as in the one-run privacy audit of~\cite{steinke2023privacy}; the mean and Hoeffding's inequality for the binomial give the rest, since $\frac{2e^{\epsilon_c}}{1+e^{\epsilon_c}}-1=\tanh(\epsilon_c/2)$. (c) Compare $b_i=1$ and $b_i=0$ through the retrained model, whose law does not depend on $b$.
+\end{proof}
+
+\emph{Reading $\epsilon=0.2$.} Setting $\tanh(\epsilon_c/2)=0.2$ gives $\epsilon_c=2\,\mathrm{artanh}(0.2)\approx0.41$. This is indistinguishability between the two values of a pair's coin, i.e.\ a score that orders in-twin and ghost correctly in 60\% of pairs in expectation. Measured against the retrained model, part (c) needs half of it, $\epsilon_{\rm r}\approx0.20$. The relation runs in one direction: a procedure with these parameters has expected advantage at most 0.2, but a certificate at $\epsilon=0.2$ does not show that the procedure has them, because the audit sees one model and a fixed class of scores. The correspondence only gives the tolerance a scale.
+
+\emph{Sampling error and the canary budget.} Part (a) predicts how often an exactly retrained model is certified. When all pairs are opened the certificate is decided by $|\Delta^s|<\epsilon$, up to early stopping, and for $n$ fair coins this has probability 84.5\%, 92.7\% and 96.5\% at $n=60$, 90 and 120. The calibration runs gave 82--85\% (HAR), 90--92\% (N-BaIoT) and 95--100\% (synthetic; Table~\ref{tab:s_calib}). The share of retrained models that were not certified is thus what the sampling error of $\Delta^s$ predicts. For the e-process, the certificate arm of an exactly unlearned model grows at rate about $\mathrm{KL}(\tfrac12\,\|\,\tfrac12+\tfrac\epsilon2)\approx\epsilon^{2}/2$ per pair, which suggests about $2\ln(1/\alpha)/\epsilon^{2}$ pairs, roughly 150 at $\epsilon=0.2$ and 600 at $\epsilon=0.1$ with $\alpha=0.05$. This is an i.i.d.\ approximation; sampling without replacement tightens the bound as the cohort is exhausted. Judged by part (a), 100 pairs certify 94\% of exact retrains at $\epsilon=0.2$, and $\epsilon=0.1$ needs about 400 pairs for the same rate, i.e.\ waves of about 67 devices with 6 pairs each, so $\epsilon=0.2$ is the tolerance the wave sizes studied here can certify.
